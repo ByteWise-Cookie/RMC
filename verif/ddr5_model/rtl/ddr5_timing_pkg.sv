@@ -58,6 +58,16 @@ package ddr5_timing_pkg;
     int  tRFC2;
     int  tRFCsb;
     int  tREFI;
+    // --- refresh management (JESD79-5 4.41, Table 378: tRFM == tRFC) ---
+    int  tRFM1;
+    int  tRFM2;
+    int  tRFMsb;
+    int  refi_stretch;   // max REFab interval, as a multiple of tREFI
+    // --- initialisation (Table 11) ---
+    int  tINIT3;
+    int  tINIT4;
+    int  tINIT5;
+    int  tXPR;
     // --- mode register / misc ---
     int  tMRW;
     int  tMRR;
@@ -140,6 +150,16 @@ package ddr5_timing_pkg;
     t.tRFCsb = ceil_ck(rsb,    t.tCK_ns);
     t.tREFI  = ceil_ck(3900.0, t.tCK_ns);   // 3.9 us, Table 281
 
+    // tRFM,min is tRFC,min for the matching refresh operation (Table 378).
+    t.tRFM1  = t.tRFC1;
+    t.tRFM2  = t.tRFC2;
+    t.tRFMsb = t.tRFCsb;
+
+    // 4.13.3: the interval between two REFab may be stretched to 5 x tREFI1 in
+    // normal mode and 9 x tREFI2 in FGR. Selected against MR4 OP[4] by the
+    // caller; the normal-mode figure is the default carried here.
+    t.refi_stretch = 5;
+
     // Mode register and power-state timings. Where JESD79-5 gives max(nCK, ns)
     // the max is resolved here against this bin's tCK.
     t.tMRW   = max2(16, ceil_ck(10.0,  t.tCK_ns));
@@ -152,6 +172,15 @@ package ddr5_timing_pkg;
     t.tCPDED = 4;
     t.tCKSRE = max2(8,  ceil_ck(10.0,  t.tCK_ns));
     t.tCKSRX = max2(8,  ceil_ck(10.0,  t.tCK_ns));
+
+    // Initialisation, Table 11. tINIT3 is 4 ms and tINIT4 is 2 us of real
+    // silicon time; at 0.4167 ns that is ~9.6 million and ~4800 cycles. The
+    // device model scales them for simulation unless asked not to -- see
+    // ddr5_device's INIT_FAST parameter.
+    t.tINIT3 = ceil_ck(4_000_000.0, t.tCK_ns);   // 4 ms
+    t.tINIT4 = ceil_ck(2_000.0,     t.tCK_ns);   // 2 us
+    t.tINIT5 = 3;                                // 3 nCK of NOP
+    t.tXPR   = t.tXS;                            // tXPR min = tXS
 
     return t;
   endfunction

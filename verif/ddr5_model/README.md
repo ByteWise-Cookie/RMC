@@ -12,7 +12,7 @@ controller RTL.
 | Stage | Scope | State |
 |---|---|---|
 | 1 | CA decode (Table 241), bank FSM, core timing matrix, mode registers, sparse array, DQ/DQS read+write datapath | **done** |
-| 2 | Refresh management (RAA counters, MR58), power-down / self-refresh, ZQCal, CA parity + ALERT_n, initialization sequence | todo |
+| 2 | Initialisation sequence, refresh management (RAA/MR58/MR59), tREFI, power-down / self-refresh, ZQCal windows | **done** |
 | 3 | On-die ECC (SEC 128b+8b), ECS scrubbing, write CRC | todo |
 | 4 | Training: CA / CS, write levelling, read+write DQ training, PDA, Vref ramps, DFE, DQS-strobed capture | todo |
 | 5 | DFI 5.2 PHY bridge so `rmc_top` plugs in without pin-level wiring | **done** |
@@ -31,6 +31,7 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 | `rtl/dfi_ddr5_phy.sv` | DFI <-> DDR5 pin bridge (PHY model), owns CK and dfi_clk |
 | `tb/tb_ddr5_smoke.sv` | Pin-level smoke test: MRW / ACT / WR / RD / PRE plus a tRCD negative test |
 | `tb/tb_dfi_smoke.sv` | DFI-level smoke test: same traffic driven as DFI phases |
+| `tb/tb_ddr5_refresh.sv` | Stage 2: init ordering, RAA/RFM, tREFI, power states, ZQ windows |
 | `sim/run.sh` | Verilator-in-podman runner |
 
 ## Running
@@ -40,9 +41,55 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 ./sim/run.sh tb_dfi_smoke           # through the DFI bridge, 1:2 gear ratio
 ./sim/run.sh tb_dfi_smoke -GG=1     # 1:1
 ./sim/run.sh tb_dfi_smoke -GG=4     # 1:4
+./sim/run.sh tb_ddr5_refresh        # init, refresh management, power states
 ```
 
-All four pass with zero DRAM protocol or timing errors.
+All five pass with zero unexpected DRAM protocol or timing errors.
+
+## Initialisation
+
+The device now comes up in `DS_RESET` and will refuse traffic until it has been
+brought up properly, so a testbench has to run the real sequence (JESD79-5
+3.3.1 step 7):
+
+```
+MPC 1000xxxxB (MR13 tDLLK/tCCD_L) -> MPC DLL RESET
+                                  -> MPC ZQCal Start -> [tZQCAL, 1 us]
+                                  -> MPC ZQCal Latch -> [tZQLAT]  -> ready
+```
+
+Only MRR, MRW, MPC and VrefCA/CS are legal while configuring, and the CA bus
+must hold deselect for the whole of tZQLAT. `INIT_FAST` (default on) collapses
+tINIT3/tINIT4/tXPR — 4 ms of tINIT3 alone is ~9.6 million cycles — while still
+enforcing every ordering rule. Set it to 0 for the real numbers.
+
+## Refresh management
+
+`MR58` and `MR59` are read-only vendor fields, so they are device parameters and
+are published for `MRR` to read back:
+
+| Parameter | MR | Default |
+|---|---|---|
+| `RFM_REQUIRED` | MR58 OP[0] | 1 |
+| `RAAIMT_CODE` | MR58 OP[4:1] | `1001B` = 72 normal / 36 FGR |
+| `RAAMMT_CODE` | MR58 OP[7:5] | `100B` = 4x RAAIMT |
+| `RAADEC_CODE` | MR59 OP[7:6] | `00B` = REF decrements by RAAIMT |
+
+Each ACT adds one to that bank's rolling accumulated ACT count. REF subtracts
+RAADEC, RFM subtracts RAAIMT, both flooring at zero. **At RAAMMT no further ACT
+to that bank is legal** until a REF or RFM brings it down — that is the rule a
+scheduler actually breaks, and the model reports it as a protocol error.
+
+`tREFI` is policed separately: the gap between two REFab may stretch to 5 x tREFI
+in normal mode and 9 x tREFI in FGR (4.13.3). Beyond that the model reports once
+per missed interval rather than every cycle.
+
+## No CA parity
+
+DDR4 had CA parity on a `PAR` pin. **JESD79-5 dropped it** — the word "parity"
+appears exactly once in the standard, referring to ECC parity, and `ALERT_n`'s
+only defined use in DDR5 is signalling a write-CRC error. A controller CSR map
+carrying `cfg_ca_parity_en` / `err_ca_parity` has nothing to drive them.
 
 **Verilator is required — Icarus will not do.** The pinned `hdlc/iverilog` image
 in this workspace rejects interfaces as module ports, has no associative arrays,

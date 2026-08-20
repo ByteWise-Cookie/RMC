@@ -34,8 +34,11 @@ package dfi_pkg;
   parameter logic [3:0] ERR_NONE          = 4'h0;
   parameter logic [3:0] ERR_WR_UNDERRUN   = 4'h1;  // wrdata_en high, no data
   parameter logic [3:0] ERR_RD_NO_DATA    = 4'h2;  // capture window saw only Z
-  parameter logic [3:0] ERR_CA_PARITY     = 4'h3;
   parameter logic [3:0] ERR_MULTI_CS      = 4'h4;  // >1 rank selected in a phase
+  // NOTE: there is deliberately no CA-parity error code. DDR4 had CA parity on
+  // a PAR pin; JESD79-5 dropped it, and ALERT_n's only defined use in DDR5 is
+  // signalling a write-CRC error. A cfg_ca_parity_en / err_ca_parity pair in a
+  // controller CSR map is a DDR4 carry-over with nothing to drive it.
 
   // -------------------------------------------------------------------------
   // Latency placement.

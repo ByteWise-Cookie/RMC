@@ -246,6 +246,18 @@ module tb_dfi_smoke #(
     $display("--- dfi_init_complete, gear ratio 1:%0d ---", G);
     idle_dfi(10);
 
+    // ---- 0. DRAM initialisation (JESD79-5 3.3.1 step 7 ordering) ----
+    $display("--- DRAM init: MR13 -> DLL RESET -> ZQCal Start/Latch ---");
+    idle_tck(70);
+    drive_cmd1(enc_mpc(8'b1000_0000));      // tDLLK / tCCD_L into MR13
+    idle_tck(8);
+    drive_cmd1(enc_mpc(MPC_DLL_RESET));
+    idle_tck(8);
+    drive_cmd1(enc_mpc(MPC_ZQCAL_START));
+    idle_tck(2500);                         // tZQCAL is 1 us
+    drive_cmd1(enc_mpc(MPC_ZQCAL_LATCH));
+    idle_tck(80);                           // tZQLAT = max(30 ns, 8 nCK)
+
     // ---- 1. MRW MR0: BL16, RL=40. Then tell the PHY its new latencies. ----
     $display("--- MRW MR0: BL16, RL=%0d ---", RL_TGT);
     drive_cmd2(enc_mrw1(8'd0), enc_mrw2({1'b0, rl_to_mr0(RL_TGT), BL_BL16}));
@@ -312,7 +324,7 @@ module tb_dfi_smoke #(
   end
 
   initial begin
-    #40_000_000;
+    #80_000_000;
     $display("TIMEOUT");
     $finish;
   end

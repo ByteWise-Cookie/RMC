@@ -197,6 +197,25 @@ module tb_ddr5_smoke;
     ca_cycle(1'b0, c1);
   endtask
 
+  task automatic cmd_mpc(input logic [7:0] op);
+    ca_cycle(1'b0, enc_mpc(op));
+  endtask
+
+  // JESD79-5 3.3.1 step 7: the configuration MPCs must run in this order
+  // before the part will leave initialisation.
+  //   MR13 (tDLLK/tCCD_L) -> DLL RESET -> ZQCal Start -> ZQCal Latch
+  task automatic dram_init();
+    ca_idle(70);                       // clear the init / tXPR window
+    cmd_mpc(8'b1000_0000);             // configure tDLLK / tCCD_L into MR13
+    ca_idle(8);
+    cmd_mpc(MPC_DLL_RESET);
+    ca_idle(8);
+    cmd_mpc(MPC_ZQCAL_START);
+    ca_idle(2500);                     // tZQCAL is 1 us
+    cmd_mpc(MPC_ZQCAL_LATCH);
+    ca_idle(80);                       // tZQLAT = max(30 ns, 8 nCK) = 72 nCK
+  endtask
+
   task automatic cmd_refab();
     logic [CA_BITS-1:0] c1;
     c1 = '0;
@@ -228,7 +247,7 @@ module tb_ddr5_smoke;
 
     repeat (10) @(posedge CK_t);
     RESET_n = 1'b1;
-    ca_idle(20);
+    dram_init();
 
     // ---- 1. program MR0: BL16 (OP[1:0]=00), RL=40 (OP[6:2]=9) ----
     $display("--- MRW MR0: BL16, RL=%0d ---", RL_TGT);
@@ -297,7 +316,7 @@ module tb_ddr5_smoke;
   end
 
   initial begin
-    #20_000_000;
+    #40_000_000;
     $display("TIMEOUT");
     $finish;
   end

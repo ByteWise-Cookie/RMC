@@ -279,7 +279,28 @@ module dfi_ddr5_phy
   // immediately. A PHY that needs the CA bus quiesced would hold ack off here.
   always @(posedge dfi_clk) dfi.ctrlupd_ack <= dfi.ctrlupd_req;
 
-  // TODO stage 2: phyupd / phymstr request generation, frequency change.
+  // PHY-initiated update and PHY-master requests. A model has no real reason
+  // to need the bus back, so rather than inventing a random generator these
+  // are driven by the testbench calling request_phyupd() / request_phymstr();
+  // the four-phase handshake against the controller is modelled properly.
+  task automatic request_phyupd(input logic [1:0] utype);
+    dfi.phyupd_type = utype;
+    dfi.phyupd_req  = 1'b1;
+    @(posedge dfi.phyupd_ack);
+    @(posedge dfi_clk);
+    dfi.phyupd_req  = 1'b0;
+    @(negedge dfi.phyupd_ack);
+  endtask
+
+  task automatic request_phymstr();
+    dfi.phymstr_req = 1'b1;
+    @(posedge dfi.phymstr_ack);
+    @(posedge dfi_clk);
+    dfi.phymstr_req = 1'b0;
+    @(negedge dfi.phymstr_ack);
+  endtask
+
+  // TODO stage 4: frequency change (dfi_freq_ratio / dfi_freq_fsp).
 
   // More than one rank selected in a phase is a fabric bug, not a DRAM one.
   always @(posedge dfi_clk) begin

@@ -191,7 +191,40 @@ package ddr5_pkg;
                              // OP[4] refresh mode (0=tRFC1, 1=tRFC2/FGR)
   parameter int MR8  = 8;    // read/write preamble
   parameter int MR13 = 13;   // tCCD_L / tDLLK
-  parameter int MR58 = 58;   // RFM required, RAAIMT / RAAMULT / RAADEC
+  parameter int MR58 = 58;   // RFM required, RAAIMT, RAAMMT  (read only)
+  parameter int MR59 = 59;   // RAA counter decrement per REF (read only)
+
+  // -------------------------------------------------------------------------
+  // Refresh management decode (JESD79-5 4.41)
+  //
+  // MR58 OP[0]    RFM required
+  // MR58 OP[4:1]  RAAIMT  -- initial management threshold
+  // MR58 OP[7:5]  RAAMMT  -- maximum management threshold, a multiple of RAAIMT
+  // MR59 OP[7:6]  RAA decrement applied per REF command
+  //
+  // All three are read only and vendor specific; the device model takes them
+  // as parameters and publishes them here for the controller to read via MRR.
+  // -------------------------------------------------------------------------
+  function automatic int raaimt_of(input logic [3:0] code, input bit fgr);
+    int v;
+    if (code < 4'd4 || code > 4'd10) return 0;    // RFU encodings
+    v = 32 + (int'(code) - 4) * 8;                // 0100B=32 .. 1010B=80
+    return fgr ? v/2 : v;
+  endfunction
+
+  function automatic int raammt_mult_of(input logic [2:0] code, input bit fgr);
+    if (code < 3'd3 || code == 3'd7) return 0;    // RFU encodings
+    return fgr ? 2*int'(code) : int'(code);       // 011B=3x .. 110B=6x
+  endfunction
+
+  // MR59 OP[7:6]: 00B = RAAIMT, 01B = RAAIMT * 0.5
+  function automatic int raadec_of(input logic [1:0] code, input int raaimt);
+    case (code)
+      2'b00:   return raaimt;
+      2'b01:   return raaimt/2;
+      default: return raaimt;                     // 10B/11B are RFU
+    endcase
+  endfunction
 
   // MR0 OP[1:0] burst length (Table 26)
   parameter logic [1:0] BL_BL16     = 2'b00;
@@ -364,6 +397,38 @@ package ddr5_pkg;
     c[2] = 1'b0;  c[3] = 1'b0;  c[4] = 1'b1;      // sel = REF/RFM
     c[9]  = 1'b1;                                 // CA9  = H : Refresh
     c[10] = 1'b0;                                 // CA10 = L : all bank
+    return c;
+  endfunction
+
+  // Power-down entry: sel = {CA4,CA3,CA2} = H,L,H with CA10 = H
+  function automatic logic [CA_BITS-1:0] enc_pde();
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b1;  c[3] = 1'b0;  c[4] = 1'b1;
+    c[10] = 1'b1;                                 // CA10 = H : power down
+    c[11] = 1'b0;                                 // ODT = L
+    return c;
+  endfunction
+
+  // Self-refresh entry: same sel, CA10 = L and CA9 = H
+  function automatic logic [CA_BITS-1:0] enc_sre();
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b1;  c[3] = 1'b0;  c[4] = 1'b1;
+    c[9]  = 1'b1;                                 // CA9  = H : SRE
+    c[10] = 1'b0;
+    return c;
+  endfunction
+
+  // MPC: sel = {CA4,CA3,CA2} = H,H,L ; OP[7:0] on CA[12:5]
+  function automatic logic [CA_BITS-1:0] enc_mpc(input logic [OP_BITS-1:0] op);
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b1;  c[3] = 1'b1;  c[4] = 1'b0;
+    c[5 +: OP_BITS] = op;
     return c;
   endfunction
 
