@@ -206,9 +206,12 @@ module ddr5_device
   logic [DQ_BITS-1:0]     dq_out;
   bit                     dqs_out;
 
-  bit                     wr_sampling;
-  int                     wr_beat;
-  logic [DQ_BITS-1:0]     wr_data [MAX_BL];
+  // Write capture is strobed by DQS, not CK: DDR5 write DQS is centre-aligned
+  // to DQ, so sampling on DQS edges is both what the part does and the only
+  // race-free way to hand data from a PHY model driving DQ on CK edges.
+  bit                     wr_open;       // capture window, owned by the CK block
+  longint unsigned        wr_close_ck;
+  int                     wr_beat;       // owned by the DQS block
 
   assign DQ    = rd_driving ? dq_out  : {DQ_BITS{1'bz}};
   assign DQS_t = rd_driving ? dqs_out : 1'bz;
@@ -225,7 +228,8 @@ module ddr5_device
     wait2    = 1'b0;
     err_count = 0;
     cmd_count = 0;
-    rd_driving = 1'b0;  wr_sampling = 1'b0;
+    rd_driving = 1'b0;  wr_open = 1'b0;  wr_was_open = 1'b0;
+    wr_close_ck = 0;  wr_beat = 0;
     rd_pend.valid = 1'b0; wr_pend.valid = 1'b0;
     faw_ptr = 0;
     for (i = 0; i < 4; i++) faw_q[i] = NEVER;
@@ -649,8 +653,14 @@ module ddr5_device
         rd_pend.valid = 1'b0;
       end
       if (wr_pend.valid && ck_cnt == wr_pend.launch_ck) begin
-        wr_sampling = 1'b1;
-        wr_beat     = 0;
+        wr_open     = 1'b1;
+        // Hold the window a little past the burst so a late DQS edge still
+        // lands; the beat counter, not the window, terminates the capture.
+        wr_close_ck = ck_cnt + longint'(wr_pend.nbeats/2) + 2;
+      end
+      if (wr_open && ck_cnt >= wr_close_ck) begin
+        wr_open       = 1'b0;
+        wr_pend.valid = 1'b0;
       end
     end  // rising edge, out of reset
 
@@ -668,23 +678,35 @@ module ddr5_device
         end
         else rd_driving = 1'b0;
       end
+    end
+  end
 
-      if (wr_sampling) begin
-        if (wr_beat < wr_pend.nbeats) begin
-          if (DM_n === {(DQ_BITS/8){1'b1}}) begin   // DM_n low masks the beat
-            off = burst_offset_wr(wr_beat, wr_pend.cstart, wr_pend.nbeats);
-            col = {wr_pend.col_base[COL_BITS-1:4], off[3:0]};
-            k   = mem_key(wr_pend.bank, wr_pend.row, col);
-            mem[k] = DQ;
-          end
-          wr_beat = wr_beat + 1;
+  // =========================================================================
+  // Write data capture — one beat per DQS edge while the window is open.
+  // Any DQS edges before the window (the write preamble, tWPRE) are ignored
+  // by construction, because the window opens exactly at WL.
+  // =========================================================================
+  bit wr_was_open;
+
+  always @(posedge DQS_t or negedge DQS_t) begin
+    int off, col;
+    longint unsigned k;
+    if (wr_open && RESET_n) begin
+      if (!wr_was_open) begin
+        wr_beat     = 0;
+        wr_was_open = 1'b1;
+      end
+      if (wr_beat < wr_pend.nbeats) begin
+        if (DM_n === {(DQ_BITS/8){1'b1}}) begin   // DM_n low masks the beat
+          off = burst_offset_wr(wr_beat, wr_pend.cstart, wr_pend.nbeats);
+          col = {wr_pend.col_base[COL_BITS-1:4], off[3:0]};
+          k   = mem_key(wr_pend.bank, wr_pend.row, col);
+          mem[k] = DQ;
         end
-        else begin
-          wr_sampling   = 1'b0;
-          wr_pend.valid = 1'b0;
-        end
+        wr_beat = wr_beat + 1;
       end
     end
+    else wr_was_open = 1'b0;
   end
 
   // =========================================================================

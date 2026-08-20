@@ -15,7 +15,7 @@ controller RTL.
 | 2 | Refresh management (RAA counters, MR58), power-down / self-refresh, ZQCal, CA parity + ALERT_n, initialization sequence | todo |
 | 3 | On-die ECC (SEC 128b+8b), ECS scrubbing, write CRC | todo |
 | 4 | Training: CA / CS, write levelling, read+write DQ training, PDA, Vref ramps, DFE, DQS-strobed capture | todo |
-| 5 | DFI 5.2 PHY bridge so `rmc_top` plugs in without pin-level wiring | todo |
+| 5 | DFI 5.2 PHY bridge so `rmc_top` plugs in without pin-level wiring | **done** |
 
 Every `TODO stage N` comment in the source marks the hook a later stage attaches to.
 
@@ -26,15 +26,23 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 | `rtl/ddr5_pkg.sv` | Organization, command enum, CA decode, MPC opcodes, MR map, burst order |
 | `rtl/ddr5_timing_pkg.sv` | Speed-bin timing tables, resolved to whole nCK at elaboration |
 | `rtl/ddr5_device.sv` | The device model |
-| `tb/tb_ddr5_smoke.sv` | Stage 1 smoke test: MRW / ACT / WR / RD / PRE plus a tRCD negative test |
+| `rtl/dfi_pkg.sv` | DFI constants and the latency placement arithmetic |
+| `rtl/dfi_if.sv` | DFI 5.2 interface, signal set per the fabric spec |
+| `rtl/dfi_ddr5_phy.sv` | DFI <-> DDR5 pin bridge (PHY model), owns CK and dfi_clk |
+| `tb/tb_ddr5_smoke.sv` | Pin-level smoke test: MRW / ACT / WR / RD / PRE plus a tRCD negative test |
+| `tb/tb_dfi_smoke.sv` | DFI-level smoke test: same traffic driven as DFI phases |
 | `sim/run.sh` | Verilator-in-podman runner |
 
 ## Running
 
 ```sh
-./sim/run.sh                 # tb_ddr5_smoke
-./sim/run.sh <tb_name>       # any tb/<tb_name>.sv
+./sim/run.sh                        # tb_ddr5_smoke, pin level
+./sim/run.sh tb_dfi_smoke           # through the DFI bridge, 1:2 gear ratio
+./sim/run.sh tb_dfi_smoke -GG=1     # 1:1
+./sim/run.sh tb_dfi_smoke -GG=4     # 1:4
 ```
+
+All four pass with zero DRAM protocol or timing errors.
 
 **Verilator is required — Icarus will not do.** The pinned `hdlc/iverilog` image
 in this workspace rejects interfaces as module ports, has no associative arrays,
@@ -94,9 +102,66 @@ Not a signoff model. JEDEC compliance is a claim a VIP vendor validates, not one
 this repo can make. Use it for controller bring-up and regression; if the project
 ever needs a compliance signoff, that is Cadence DDR5 VIP or Denali, not this.
 
+## The DFI bridge
+
+`dfi_ddr5_phy` sits between the RMC exchange fabric and the device:
+
+```
+fabric --dfi_if.ctrl--> [ dfi_ddr5_phy ] --CK/CS_n/CA/DQ/DQS--> ddr5_device
+```
+
+The signal set follows `rmc_theory/docs/sched_rebuild/01_dfi_exchange_fabric.md`.
+Per-phase signals are packed rather than suffixed: phase N of a W-bit field is
+`[N*W +: W]`, which is `dfi_<sig>_pN`.
+
+The PHY owns the DRAM clock and therefore **produces** `dfi_clk`, because a real
+PHY holds the PLL and hands the controller its clock. Modelling it the other way
+round hides a divider in the testbench and lets the gear ratio drift.
+
+### One pipeline rule
+
+Phase N of the DFI group sampled at dfi cycle D reaches the DRAM pins at absolute
+tCK slot `D*G + N`. CA, write data and read capture all obey it, so every latency
+falls out of one piece of arithmetic (`dfi_pkg::lat_cycles` / `lat_phase`):
+
+| Exported | Value | Meaning |
+|---|---|---|
+| `t_phy_wrlat` | `WL / G` | RD/WR command cycle -> assert `dfi_wrdata_en` |
+| `t_rddata_en` | `RL / G` | command cycle -> open the read capture window |
+| `t_phy_rdlat` | `RL / G + 2` | command cycle -> `dfi_rddata` / `dfi_rddata_valid` |
+
+`RL` and `WL` are MR0 state, so the init FSM calls `u_phy.set_latency(rl, wl)`
+after programming MR0 and the controller reloads its `t_phy_*` CSRs from these
+outputs. That is the DFI-intended direction: the PHY declares its latencies.
+
+**The phase term is not optional.** The exported cycle counts are the phase-0
+case. When `WL % G` or `RL % G` is nonzero the burst does not start on phase 0 —
+at 1:4 with WL=38, `WL/G` is 9 but `WL%G` is 2, so write data belongs on phase 2
+of that cycle. Placing it on phase 0 puts the burst two tCK early and the DRAM
+captures its tail. `lat_phase()` is what the fabric's launch aligner must apply
+alongside `t_phy_wrlat`.
+
+### Two pin-level details worth keeping
+
+- **CA is launched on the falling edge.** Driving it combinationally off the
+  phase counter changes the pin on the very edge the DRAM samples, and the DRAM
+  latches the previous slot — a silent one-slot skew of CA against DQ.
+- **Write DQS strobes mid-beat.** DQ changes on the tCK boundary and DQS a
+  quarter cycle in, which is DDR5's centre-aligned write DQS and also the reason
+  the device and the PHY are never resolving the same signal on the same edge.
+  The device therefore captures write data on DQS edges, not CK edges; the DQS
+  lead before the burst is the write preamble, and the capture window ignores it.
+
+Not modelled yet: DQS gate training, per-bit deskew, ODT timing, DBI, CRC, CA
+parity generation, frequency change, `phyupd` / `phymstr` request generation.
+DDR5 has no CKE and no ODT ball, so `dfi.cke` and `dfi.odt` are accepted and
+ignored rather than routed to pins that do not exist.
+
 ## Sources
 
 - JESD79-5, Tables 4-8 (addressing), 24-26 (mode registers), 241 (command truth
   table), 242/243 (burst order), 281-283 (refresh), 289-291 (MPC)
 - `rmc_theory/docs/datapath_busy_timing.md` §1 — the DDR5-4800B timing column,
   already cross-checked against JESD79-5
+- `rmc_theory/docs/sched_rebuild/01_dfi_exchange_fabric.md` — DFI signal groups,
+  gear ratio, and the `t_phy_*` CSR set the bridge exports into

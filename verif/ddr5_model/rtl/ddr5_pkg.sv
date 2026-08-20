@@ -248,4 +248,131 @@ package ddr5_pkg;
     return beat;
   endfunction
 
+  // -------------------------------------------------------------------------
+  // CA encoders — the exact inverse of decode_cmd1 and the operand fields in
+  // Table 241. A command emitter (testbench today, the RMC emit stage later)
+  // builds its CA phases with these so encoder and decoder can never drift.
+  //
+  // `bgw` / `baw` are the BG / BA field widths of the target device (2 or 3,
+  // and 2). One-cycle commands return their single phase from the *1 function;
+  // two-cycle commands use *1 for the first phase and *2 for the second.
+  // -------------------------------------------------------------------------
+  function automatic logic [CA_BITS-1:0] enc_act1(input int bg, input int ba,
+                                                  input int row,
+                                                  input int bgw, input int baw);
+    logic [CA_BITS-1:0] c;
+    c      = '0;
+    c[0]   = 1'b0;  c[1] = 1'b0;             // ACT
+    c[5:2] = row[3:0];                       // R0~R3
+    for (int i = 0; i < baw; i++) c[6+i]        = ba[i];
+    for (int i = 0; i < bgw; i++) c[8+i]        = bg[i];
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_act2(input int row,
+                                                  input int row_bits);
+    logic [CA_BITS-1:0] c;
+    c = '0;
+    for (int i = 0; i < row_bits-4; i++) c[i] = row[i+4];   // R4 and up
+    return c;
+  endfunction
+
+  // sel = {CA4,CA3,CA2}: WR = H,H,L ; RD = H,H,H ; MRW = H,L,L ; MRR = H,L,H
+  function automatic logic [CA_BITS-1:0] enc_cas1(input bit is_rd,
+                                                  input int bg, input int ba,
+                                                  input bit bl16,
+                                                  input int bgw, input int baw);
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b0;               // 2-cycle group
+    c[2] = 1'b1;  c[3] = 1'b1;  c[4] = is_rd;
+    c[5] = bl16;                             // CA5 = BL*, H selects BL16
+    for (int i = 0; i < baw; i++) c[6+i] = ba[i];
+    for (int i = 0; i < bgw; i++) c[8+i] = bg[i];
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_cas2(input bit is_rd,
+                                                  input int col, input bit ap);
+    logic [CA_BITS-1:0] c;
+    c = '0;
+    if (is_rd) c[8:0] = col[10:2];           // RD carries C2~C10
+    else       c[8:1] = col[10:3];           // WR carries C3~C10
+    c[10] = ap ? 1'b0 : 1'b1;                // CA10 = AP, L = auto precharge
+    if (!is_rd) c[11] = 1'b1;                // WR_partial = H (full write)
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_mrw1(input logic [MRA_BITS-1:0] mra);
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b0;
+    c[2] = 1'b1;  c[3] = 1'b0;  c[4] = 1'b0;      // sel = MRW
+    c[5 +: MRA_BITS] = mra;
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_mrw2(input logic [OP_BITS-1:0] op);
+    logic [CA_BITS-1:0] c;
+    c = '0;
+    c[0 +: OP_BITS] = op;
+    c[10] = 1'b0;                                 // CW = L : execute
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_mrr1(input logic [MRA_BITS-1:0] mra);
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b0;
+    c[2] = 1'b1;  c[3] = 1'b0;  c[4] = 1'b1;      // sel = MRR
+    c[5 +: MRA_BITS] = mra;
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_mrr2();
+    logic [CA_BITS-1:0] c;
+    c = '0;
+    c[0] = 1'b0;  c[1] = 1'b0;                    // NOTE 25: burst ordering
+    return c;
+  endfunction
+
+  // One-cycle commands. sel = {CA4,CA3,CA2}.
+  function automatic logic [CA_BITS-1:0] enc_pre_pb(input int bg, input int ba,
+                                                    input int bgw, input int baw);
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b0;  c[3] = 1'b1;  c[4] = 1'b1;      // sel = PREpb
+    for (int i = 0; i < baw; i++) c[6+i] = ba[i];
+    for (int i = 0; i < bgw; i++) c[8+i] = bg[i];
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_pre_ab();
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b0;  c[3] = 1'b1;  c[4] = 1'b0;      // sel = PREab/sb
+    c[10] = 1'b0;                                 // CA10 = L : all bank
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_ref_ab();
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b0;  c[3] = 1'b0;  c[4] = 1'b1;      // sel = REF/RFM
+    c[9]  = 1'b1;                                 // CA9  = H : Refresh
+    c[10] = 1'b0;                                 // CA10 = L : all bank
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_nop();
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b1;  c[3] = 1'b1;  c[4] = 1'b1;      // sel = NOP/PDX
+    return c;
+  endfunction
+
 endpackage : ddr5_pkg

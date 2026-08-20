@@ -34,10 +34,15 @@ module tb_ddr5_smoke;
   logic [DQ_BITS/8-1:0]   DM_n;
   wire                    ALERT_n;
 
-  // TB-side DQ driver (write data)
+  // TB-side DQ / DQS drivers (write data). DDR5 write DQS is centre-aligned to
+  // DQ: DQ changes on the beat boundary, DQS strobes in the middle of the beat.
   logic                   tb_dq_en;
   logic [DQ_BITS-1:0]     tb_dq;
-  assign DQ = tb_dq_en ? tb_dq : {DQ_BITS{1'bz}};
+  logic                   tb_dqs_en;
+  logic                   tb_dqs;
+  assign DQ    = tb_dq_en  ? tb_dq  : {DQ_BITS{1'bz}};
+  assign DQS_t = tb_dqs_en ? tb_dqs : 1'bz;
+  assign DQS_c = tb_dqs_en ? ~tb_dqs : 1'bz;
 
   int ck;                               // TB's own cycle counter
   int fails;
@@ -131,15 +136,23 @@ module tb_ddr5_smoke;
     @(negedge CK_t);
     CS_n = 1'b1; CA = c2;
 
-    // beat 0 is captured by the DRAM at posedge k+1+WL
-    while (ck < k + WL_TGT) @(negedge CK_t);
-    #(TCK_PS/4.0);                              // quarter cycle before that edge
-    tb_dq_en = 1'b1;
+    // The DRAM opens its capture window at posedge k+1+WL, which is where
+    // beat 0 starts. Drive a 2 tCK DQS preamble first: those edges fall
+    // outside the window and are ignored, exactly as tWPRE requires.
+    while (ck < k + WL_TGT - 2) @(negedge CK_t);
+    #(TCK_PS/2.0);                              // at posedge k+WL-1
+    tb_dqs    = 1'b0;
+    tb_dqs_en = 1'b1;
+    #(TCK_PS*2.0);                              // at posedge k+WL+1 = beat 0
+    tb_dq_en  = 1'b1;
     for (int b = 0; b < 16; b++) begin
-      tb_dq = pat[b];
-      #(TCK_PS/2.0);                            // one beat per half cycle
+      tb_dq = pat[b];                           // DQ changes on the boundary
+      #(TCK_PS/4.0);
+      tb_dqs = ~tb_dqs;                         // DQS strobes at the centre
+      #(TCK_PS/4.0);
     end
-    tb_dq_en = 1'b0;
+    tb_dq_en  = 1'b0;
+    tb_dqs_en = 1'b0;
   endtask
 
   task automatic cmd_rd_burst(input int bg, input int ba, input int col,
@@ -207,9 +220,11 @@ module tb_ddr5_smoke;
     CS_n     = 1'b1;
     CA       = '0;
     DM_n     = '1;
-    tb_dq_en = 1'b0;
-    tb_dq    = '0;
-    RESET_n  = 1'b0;
+    tb_dq_en  = 1'b0;
+    tb_dq     = '0;
+    tb_dqs_en = 1'b0;
+    tb_dqs    = 1'b0;
+    RESET_n   = 1'b0;
 
     repeat (10) @(posedge CK_t);
     RESET_n = 1'b1;
