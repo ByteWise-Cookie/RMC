@@ -6,3 +6,6 @@
 *.nav
 *.snm
 __pycache__/
+verif/ddr5_model/sim/obj_dir/
+*.vcd
+*.fst

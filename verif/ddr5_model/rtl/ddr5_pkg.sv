@@ -1,0 +1,251 @@
+// ---------------------------------------------------------------------------
+// ddr5_pkg.sv — DDR5 SDRAM device model: organization, command encoding, types
+//
+// Encodings transcribed from JEDEC JESD79-5:
+//   Table 4..8   — Addressing tables (organization per density/width)
+//   Table 241    — Command Truth Table
+//   Table 242/3  — Burst Type and Burst Order
+//   Table 290    — MPC Command Definition for OP[7:0]
+//
+// The model is checker-first: it decodes the CA bus exactly as a DRAM would and
+// reports any protocol or timing violation as a simulation error.
+// ---------------------------------------------------------------------------
+`timescale 1ps/1fs
+
+package ddr5_pkg;
+
+  // -------------------------------------------------------------------------
+  // Pin widths (fixed by the standard)
+  // -------------------------------------------------------------------------
+  parameter int CA_BITS      = 14;   // CA[13:0]
+  parameter int MRA_BITS     = 8;    // MRA[7:0]
+  parameter int OP_BITS      = 8;    // OP[7:0]
+  parameter int N_MR         = 256;  // MR0..MR255
+
+  // -------------------------------------------------------------------------
+  // Device organization — defaults are the 32 Gb x16 part (JESD79-5 Table 7).
+  //   4 BG x 4 banks = 16 banks, R0~R16, C0~C9, 2 KB page.
+  // This is exactly the rmc anchor: one device == single channel, 4 GB.
+  // Override via the device module's parameters for x4 / x8 / other densities.
+  // -------------------------------------------------------------------------
+  parameter int DEF_DQ_BITS   = 16;
+  parameter int DEF_BG_BITS   = 2;   // BG0~BG1  (x16). x4/x8 use 3.
+  parameter int DEF_BA_BITS   = 2;   // BA0~BA1
+  parameter int DEF_ROW_BITS  = 17;  // R0~R16   (32 Gb)
+  parameter int DEF_COL_BITS  = 10;  // C0~C9    (x16). x4 uses 11 (C0~C10).
+
+  // -------------------------------------------------------------------------
+  // Commands (JESD79-5 Table 241)
+  // -------------------------------------------------------------------------
+  typedef enum int {
+    CMD_DES,     // CS_n high
+    CMD_NOP,
+    CMD_ACT,
+    CMD_RD,   CMD_RDA,
+    CMD_WR,   CMD_WRA,
+    CMD_WRP,  CMD_WRPA,
+    CMD_MRW,  CMD_MRR,
+    CMD_REFab, CMD_REFsb,
+    CMD_RFMab, CMD_RFMsb,
+    CMD_PREab, CMD_PREsb, CMD_PREpb,
+    CMD_SRE,  CMD_SREF,
+    CMD_PDE,  CMD_PDX,
+    CMD_MPC,
+    CMD_VREFCA, CMD_VREFCS,
+    CMD_RFU
+  } ddr5_cmd_e;
+
+  function automatic string cmd_name(ddr5_cmd_e c);
+    case (c)
+      CMD_DES:    return "DES";     CMD_NOP:    return "NOP";
+      CMD_ACT:    return "ACT";
+      CMD_RD:     return "RD";      CMD_RDA:    return "RDA";
+      CMD_WR:     return "WR";      CMD_WRA:    return "WRA";
+      CMD_WRP:    return "WRP";     CMD_WRPA:   return "WRPA";
+      CMD_MRW:    return "MRW";     CMD_MRR:    return "MRR";
+      CMD_REFab:  return "REFab";   CMD_REFsb:  return "REFsb";
+      CMD_RFMab:  return "RFMab";   CMD_RFMsb:  return "RFMsb";
+      CMD_PREab:  return "PREab";   CMD_PREsb:  return "PREsb";
+      CMD_PREpb:  return "PREpb";
+      CMD_SRE:    return "SRE";     CMD_SREF:   return "SREF";
+      CMD_PDE:    return "PDE";     CMD_PDX:    return "PDX";
+      CMD_MPC:    return "MPC";
+      CMD_VREFCA: return "VrefCA";  CMD_VREFCS: return "VrefCS";
+      default:    return "RFU";
+    endcase
+  endfunction
+
+  // True for the 2-cycle commands. Per Table 241 the encoding is arranged so
+  // CA1 alone separates 1-cycle from 2-cycle commands, with ACT (CA0=L) apart.
+  function automatic bit is_two_cycle(ddr5_cmd_e c);
+    case (c)
+      CMD_ACT, CMD_RD, CMD_RDA, CMD_WR, CMD_WRA,
+      CMD_WRP, CMD_WRPA, CMD_MRW, CMD_MRR: return 1'b1;
+      default:                             return 1'b0;
+    endcase
+  endfunction
+
+  // -------------------------------------------------------------------------
+  // First-cycle decode (CS_n asserted low).
+  //   CA0=L                -> ACT   (2 cycle)
+  //   CA0=H, CA1=L         -> 2-cycle group, selected by {CA4,CA3,CA2}
+  //   CA0=H, CA1=H         -> 1-cycle group, selected by {CA4,CA3,CA2}
+  // Sub-decode inside a group uses the later CA pins, as noted per case.
+  // -------------------------------------------------------------------------
+  function automatic ddr5_cmd_e decode_cmd1(input logic [CA_BITS-1:0] ca);
+    logic [2:0] sel;
+    sel = {ca[4], ca[3], ca[2]};
+
+    if (ca[0] == 1'b0) return CMD_ACT;
+
+    if (ca[1] == 1'b0) begin                   // ---- 2-cycle group ----
+      // sel = {CA4,CA3,CA2}: MRW H,L,L | WRP L,H,L | WR H,H,L | MRR H,L,H
+      //                      RD  H,H,H | all remaining encodings RFU
+      case (sel)
+        3'b001: return CMD_MRW;
+        3'b010: return (ca[5] == 1'b1) ? CMD_WRP : CMD_RFU; // CA5 must be H
+        3'b011: return CMD_WR;                 // WR vs WRA from 2nd cycle CA10
+        3'b101: return CMD_MRR;
+        3'b111: return CMD_RD;                 // RD vs RDA from 2nd cycle CA10
+        default: return CMD_RFU;
+      endcase
+    end
+    else begin                                 // ---- 1-cycle group ----
+      // sel = {CA4,CA3,CA2}; see Table 241 rows in CA2/CA3/CA4 order:
+      //   VrefCA/CS L,L,L | REF/RFM L,L,H | PREab/sb L,H,L | PREpb L,H,H
+      //   RFU       H,L,L | SRE/PDE H,L,H | MPC       H,H,L | NOP/PDX H,H,H
+      case (sel)
+        3'b000: return (ca[12] == 1'b0) ? CMD_VREFCA : CMD_VREFCS;
+        3'b100: begin                          // REF / RFM family
+                  // CA9 : H = Refresh, L = Refresh Management
+                  // CA10: L = all bank,  H = same bank
+                  if (ca[9]) return ca[10] ? CMD_REFsb : CMD_REFab;
+                  else       return ca[10] ? CMD_RFMsb : CMD_RFMab;
+                end
+        3'b010: return ca[10] ? CMD_PREsb : CMD_PREab;
+        3'b110: return CMD_PREpb;
+        3'b001: return CMD_RFU;
+        3'b101: begin                          // SRE / SREF / PDE
+                  if (ca[10] == 1'b1) return CMD_PDE;          // CA10=H
+                  else                return ca[9] ? CMD_SRE   // CA9=H
+                                                   : CMD_SREF; // CA9=L
+                end
+        3'b011: return CMD_MPC;
+        3'b111: return CMD_NOP;   // NOP/PDX share an encoding; caller resolves
+                                  // PDX by current power-down state.
+        default: return CMD_RFU;
+      endcase
+    end
+  endfunction
+
+  // -------------------------------------------------------------------------
+  // MPC opcodes (JESD79-5 Table 290). Exact 8-bit codes first, then the
+  // ranged codes that carry a field in the low bits.
+  // -------------------------------------------------------------------------
+  parameter logic [7:0] MPC_EXIT_CS_TRAIN     = 8'b0000_0000;
+  parameter logic [7:0] MPC_ENTER_CS_TRAIN    = 8'b0000_0001;
+  parameter logic [7:0] MPC_DLL_RESET         = 8'b0000_0010;
+  parameter logic [7:0] MPC_ENTER_CA_TRAIN    = 8'b0000_0011;
+  parameter logic [7:0] MPC_ZQCAL_LATCH       = 8'b0000_0100;
+  parameter logic [7:0] MPC_ZQCAL_START       = 8'b0000_0101;
+  parameter logic [7:0] MPC_STOP_DQS_OSC      = 8'b0000_0110;
+  parameter logic [7:0] MPC_START_DQS_OSC     = 8'b0000_0111;
+  parameter logic [7:0] MPC_SET_2N            = 8'b0000_1000;
+  parameter logic [7:0] MPC_SET_1N            = 8'b0000_1001;
+  parameter logic [7:0] MPC_EXIT_PDA_ENUM     = 8'b0000_1010;
+  parameter logic [7:0] MPC_ENTER_PDA_ENUM    = 8'b0000_1011;
+  parameter logic [7:0] MPC_MANUAL_ECS        = 8'b0000_1100;
+  parameter logic [7:0] MPC_APPLY_VREF_RTT    = 8'b0001_1111;
+
+  typedef enum int {
+    MPCF_EXACT, MPCF_RTT_CK_A, MPCF_RTT_CK_B, MPCF_RTT_CS_A, MPCF_RTT_CS_B,
+    MPCF_RTT_CA_A, MPCF_RTT_CA_B, MPCF_DQS_RTT_PARK, MPCF_RTT_PARK,
+    MPCF_PDA_ENUM_ID, MPCF_PDA_SEL_ID, MPCF_TDLLK_TCCDL, MPCF_RESERVED
+  } mpc_field_e;
+
+  // Classify the ranged MPC opcodes; MPCF_EXACT means "match against the
+  // MPC_* constants above".
+  function automatic mpc_field_e mpc_class(input logic [7:0] op);
+    if (op[7:3] == 5'b0010_0) return MPCF_RTT_CK_A;
+    if (op[7:3] == 5'b0010_1) return MPCF_RTT_CK_B;
+    if (op[7:3] == 5'b0011_0) return MPCF_RTT_CS_A;
+    if (op[7:3] == 5'b0011_1) return MPCF_RTT_CS_B;
+    if (op[7:3] == 5'b0100_0) return MPCF_RTT_CA_A;
+    if (op[7:3] == 5'b0100_1) return MPCF_RTT_CA_B;
+    if (op[7:3] == 5'b0101_0) return MPCF_DQS_RTT_PARK;
+    if (op[7:3] == 5'b0101_1) return MPCF_RTT_PARK;
+    if (op[7:4] == 4'b0110)   return MPCF_PDA_ENUM_ID;
+    if (op[7:4] == 4'b0111)   return MPCF_PDA_SEL_ID;
+    if (op[7:4] == 4'b1000)   return MPCF_TDLLK_TCCDL;
+    if (op <= MPC_MANUAL_ECS || op == MPC_APPLY_VREF_RTT) return MPCF_EXACT;
+    return MPCF_RESERVED;
+  endfunction
+
+  // -------------------------------------------------------------------------
+  // Mode registers used by the model core (JESD79-5 Table 24 and 3.5.x)
+  // -------------------------------------------------------------------------
+  parameter int MR0  = 0;    // OP[1:0] burst length, OP[6:2] CAS latency
+  parameter int MR2  = 2;    // OP[1] 2N mode, OP[3] internal write timing
+  parameter int MR3  = 3;    // write recovery / RFU per rev
+  parameter int MR4  = 4;    // OP[2:0] refresh rate, OP[3] 2x REF indicator,
+                             // OP[4] refresh mode (0=tRFC1, 1=tRFC2/FGR)
+  parameter int MR8  = 8;    // read/write preamble
+  parameter int MR13 = 13;   // tCCD_L / tDLLK
+  parameter int MR58 = 58;   // RFM required, RAAIMT / RAAMULT / RAADEC
+
+  // MR0 OP[1:0] burst length (Table 26)
+  parameter logic [1:0] BL_BL16     = 2'b00;
+  parameter logic [1:0] BL_BC8_OTF  = 2'b01;
+  parameter logic [1:0] BL_BL32     = 2'b10;
+  parameter logic [1:0] BL_BL32_OTF = 2'b11;
+
+  // MR0 OP[6:2] CAS latency: code 0 -> RL 22, +2 per step (Table 26)
+  function automatic int mr0_to_rl(input logic [4:0] code);
+    return 22 + 2*int'(code);
+  endfunction
+  function automatic logic [4:0] rl_to_mr0(input int rl);
+    return 5'((rl - 22) / 2);
+  endfunction
+
+  // -------------------------------------------------------------------------
+  // Bank state
+  // -------------------------------------------------------------------------
+  typedef enum int {
+    BS_IDLE,          // precharged
+    BS_ACTIVE,        // row open
+    BS_REFRESHING,    // REFsb / RFMsb in flight on this bank
+    BS_PRECHARGING    // PRE issued, tRP not yet elapsed
+  } bank_state_e;
+
+  typedef enum int {
+    DS_RESET, DS_INIT, DS_NORMAL, DS_POWER_DOWN, DS_SELF_REFRESH,
+    DS_CA_TRAINING, DS_CS_TRAINING
+  } dev_state_e;
+
+  // -------------------------------------------------------------------------
+  // Burst order — sequential only (interleaved is not supported in DDR5).
+  //   Read  : JESD79-5 Table 242. C3/C2 select the starting 4-beat group; the
+  //           group index for beat n is (n/4) XOR {C3,C2} for BL16, and
+  //           (n/4) XOR C2 inside the C3-selected half for BC8.
+  //   Write : JESD79-5 Table 243. BL16 always starts at 0; BC8 uses C3 only,
+  //           C2/C1/C0 are ignored by the input buffer.
+  // Both return the burst-internal beat offset 0..15.
+  // -------------------------------------------------------------------------
+  function automatic int burst_offset_rd(input int beat,          // 0..BL-1
+                                         input logic [3:0] cstart, // {C3,C2,C1,C0}
+                                         input int bl);            // 8 or 16
+    int grp, pos;
+    pos = beat % 4;
+    grp = beat / 4;
+    if (bl == 8) return int'(cstart[3])*8 + ((grp ^ int'(cstart[2])) % 2)*4 + pos;
+    return ((grp ^ int'(cstart[3:2])) % 4)*4 + pos;
+  endfunction
+
+  function automatic int burst_offset_wr(input int beat,
+                                         input logic [3:0] cstart,
+                                         input int bl);
+    if (bl == 8) return int'(cstart[3])*8 + beat;
+    return beat;
+  endfunction
+
+endpackage : ddr5_pkg
