@@ -666,8 +666,10 @@ module ddr5_device
 
     // -----------------------------------------------------------------------
     // DQ / DQS datapath — one beat per CK edge, two beats per tCK.
-    // TODO stage 3: real DQS preamble/postamble (tRPRE/tWPRE) and DQS-strobed
-    // write capture; today writes are captured on the CK edge at WL.
+    // Reads drive DQS edge-aligned with the data, as DDR5 does. Writes are
+    // captured on DQS in the block below.
+    // TODO stage 4: enforce read/write preamble and postamble length
+    // (tRPRE / tWPRE, MR8) rather than just tolerating the lead.
     // -----------------------------------------------------------------------
     if (RESET_n) begin
       if (rd_driving) begin
