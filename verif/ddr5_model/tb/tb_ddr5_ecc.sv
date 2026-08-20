@@ -121,9 +121,8 @@ module tb_ddr5_ecc;
     CA = '0;
 
     while (ck < k + WL_TGT - 2) @(negedge CK_t);
-    #(TCK_PS/2.0);
-    tb_dqs = 1'b0; tb_dqs_en = 1'b1;          // preamble
-    #(TCK_PS*2.0);
+    tb_dqs = 1'b0; tb_dqs_en = 1'b1;          // preamble, two CK edges of it
+    #(TCK_PS*2.5);
     tb_dq_en = 1'b1;
     for (int b = 0; b < nbeats; b++) begin
       tb_dq = ui[b];

@@ -185,11 +185,17 @@ package ddr5_pkg;
   // Mode registers used by the model core (JESD79-5 Table 24 and 3.5.x)
   // -------------------------------------------------------------------------
   parameter int MR0  = 0;    // OP[1:0] burst length, OP[6:2] CAS latency
-  parameter int MR2  = 2;    // OP[1] 2N mode, OP[3] internal write timing
+  // MR2 (Table 320): OP[0] read preamble training, OP[1] write levelling
+  // training, OP[2] 2N mode, OP[3] MPSM, OP[4] CS assertion duration,
+  // OP[5] device-15 MPSM, OP[7] internal write timing.
+  parameter int MR2  = 2;
+  parameter int MR8_ADDR = 8;
   parameter int MR3  = 3;    // write recovery / RFU per rev
   parameter int MR4  = 4;    // OP[2:0] refresh rate, OP[3] 2x REF indicator,
                              // OP[4] refresh mode (0=tRFC1, 1=tRFC2/FGR)
   parameter int MR8  = 8;    // read/write preamble
+  parameter int MR11 = 11;   // VrefCA calibration value
+  parameter int MR12 = 12;   // VrefCS calibration value
   parameter int MR13 = 13;   // tCCD_L / tDLLK
   parameter int MR14 = 14;   // ECS mode, reset counters, row/code-word mode
   parameter int MR15 = 15;   // ECS error threshold count, auto ECS in SR
@@ -198,7 +204,45 @@ package ddr5_pkg;
   parameter int MR18 = 18;   // EpRC BG/BA and R17:R16
   parameter int MR19 = 19;   // EpRC error count REC5:REC0
   parameter int MR20 = 20;   // ECS error counter EC
+  parameter int MR25 = 25;   // read training pattern mode settings
+  parameter int MR26 = 26;   // read pattern data0 / LFSR0 seed
+  parameter int MR27 = 27;   // read pattern data1 / LFSR1 seed
+  parameter int MR28 = 28;   // read pattern invert, lower byte
+  parameter int MR29 = 29;   // read pattern invert, upper byte
+  parameter int MR30 = 30;   // read LFSR assignments
+  parameter int MR31 = 31;   // read training pattern address (no fields)
+  parameter int MR32 = 32;   // RTT_CK
+  parameter int MR33 = 33;   // RTT_CA / DQS_RTT_PARK
+  parameter int MR34 = 34;   // RTT_PARK
   parameter int MR50 = 50;   // write/read CRC settings
+
+  // MR8 preamble/postamble (Table 40)
+  function automatic int wr_preamble_ck_of(input logic [1:0] code);
+    case (code)
+      2'b01:   return 2;    // 2 tCK, 0010 pattern (default)
+      2'b10:   return 3;    // 3 tCK, 000010
+      2'b11:   return 4;    // 4 tCK, 00001010
+      default: return 2;    // 00B is reserved
+    endcase
+  endfunction
+
+  function automatic int rd_preamble_ck_of(input logic [2:0] code);
+    case (code)
+      3'b000:  return 1;    // 1 tCK, 10
+      3'b001:  return 2;    // 2 tCK, 0010
+      3'b010:  return 2;    // 2 tCK, 1110 (DDR4 style)
+      3'b011:  return 3;    // 3 tCK, 000010
+      3'b100:  return 4;    // 4 tCK, 00001010
+      default: return 2;    // 101B-111B reserved
+    endcase
+  endfunction
+
+  // Read-training LFSR: 8-bit Galois, x^8 + x^6 + x^5 + x^4 + 1 (4.17.2)
+  function automatic logic [7:0] lfsr8_next(input logic [7:0] s);
+    logic fb;
+    fb = s[0];
+    return fb ? ({1'b0, s[7:1]} ^ 8'hB8) : {1'b0, s[7:1]};
+  endfunction
   parameter int MR58 = 58;   // RFM required, RAAIMT, RAAMMT  (read only)
   parameter int MR59 = 59;   // RAA counter decrement per REF (read only)
 
@@ -444,6 +488,27 @@ package ddr5_pkg;
     c[9]  = 1'b1;                                 // CA9  = H : SRE
     c[10] = 1'b0;
     return c;
+  endfunction
+
+  // VrefCA / VrefCS: sel = {CA4,CA3,CA2} = L,L,L ; OP[6:0] on CA[11:5];
+  // CA12 picks CA (L) or CS (H).
+  function automatic logic [CA_BITS-1:0] enc_vref(input bit is_cs,
+                                                  input logic [6:0] op);
+    logic [CA_BITS-1:0] c;
+    c    = '0;
+    c[0] = 1'b1;  c[1] = 1'b1;
+    c[2] = 1'b0;  c[3] = 1'b0;  c[4] = 1'b0;
+    c[5 +: 7] = op;
+    c[12] = is_cs;
+    return c;
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_vrefca(input logic [6:0] op);
+    return enc_vref(1'b0, op);
+  endfunction
+
+  function automatic logic [CA_BITS-1:0] enc_vrefcs(input logic [6:0] op);
+    return enc_vref(1'b1, op);
   endfunction
 
   // MPC: sel = {CA4,CA3,CA2} = H,H,L ; OP[7:0] on CA[12:5]

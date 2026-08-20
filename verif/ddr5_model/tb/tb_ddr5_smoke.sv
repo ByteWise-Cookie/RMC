@@ -140,10 +140,9 @@ module tb_ddr5_smoke;
     // beat 0 starts. Drive a 2 tCK DQS preamble first: those edges fall
     // outside the window and are ignored, exactly as tWPRE requires.
     while (ck < k + WL_TGT - 2) @(negedge CK_t);
-    #(TCK_PS/2.0);                              // at posedge k+WL-1
-    tb_dqs    = 1'b0;
-    tb_dqs_en = 1'b1;
-    #(TCK_PS*2.0);                              // at posedge k+WL+1 = beat 0
+    tb_dqs    = 1'b0;                           // preamble: DQS driven low
+    tb_dqs_en = 1'b1;                           // over posedges k+WL-1, k+WL
+    #(TCK_PS*2.5);                              // at posedge k+WL+1 = beat 0
     tb_dq_en  = 1'b1;
     for (int b = 0; b < 16; b++) begin
       tb_dq = pat[b];                           // DQ changes on the boundary

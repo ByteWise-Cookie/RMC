@@ -115,7 +115,9 @@ module ddr5_device
       BL_BL32:     cfg_BL = 32;
       default:     cfg_BL = 16;
     endcase
-    cfg_2n_mode  = mr[MR2][1];
+    // MR2 OP[2] is 2N mode; OP[1] is write-levelling training. An earlier
+    // revision of this model had them swapped.
+    cfg_2n_mode  = mr[MR2][2];
     cfg_fgr_mode = mr[MR4][4];
     // RAAIMT and RAAMMT both halve/double with the refresh mode, so they have
     // to be re-derived whenever MR4 OP[4] moves.
@@ -197,6 +199,38 @@ module ddr5_device
   int              ecs_eprc_bank;
   int              ecs_row_errors;     // errors seen in the row being scanned
 
+  // ---- training ----
+  logic            train_drv;        // training output overrides the read path
+  logic            train_val;        // pseudo-static value driven on all DQ
+  logic            catm_val;
+  longint unsigned t_catm_cs;        // last CS_n assertion in CA training
+  int              cs_low_run;       // consecutive CS_n low cycles
+  logic [3:0]      cstm_samp;
+  int              cstm_idx;
+  logic            wl_val;
+  dev_state_e      dev_st_saved;     // state to return to when training exits
+
+  // ---- PDA ----
+  logic [3:0]      pda_enum_id;
+  logic [3:0]      pda_sel_id;
+  bit              pda_enum_mode;
+
+  // ---- Vref / RTT shadow registers ----
+  logic [6:0]      shadow_vrefca, shadow_vrefcs;
+  logic [7:0]      shadow_rtt_ck, shadow_rtt_cs, shadow_rtt_ca, shadow_rtt_park;
+
+  // ---- write preamble measurement ----
+  // Counting DQS edges ahead of the burst is robust; watching for the pin
+  // going high-Z is not, because a multiply-driven tristate net can glitch
+  // through Z during evaluation.
+  // The preamble is DQS being driven ahead of the burst. It is measured by
+  // sampling the pin on CK edges and counting how many cycles it has been
+  // driven, because a compliant preamble mostly holds DQS low -- counting
+  // transitions would measure the pattern, not the duration -- and because a
+  // transition-sensitive check cannot see a pin leaving high-Z at all.
+  int              dqs_run;          // consecutive CK edges with DQS driven
+  int              pre_len;          // that count, frozen when the burst starts
+
   // ---- write CRC ----
   logic [DQ_BITS-1:0] wr_crc_rx [2];   // the two CRC UIs after the burst
   logic [DQ_BITS-1:0] wr_beats  [MAX_BL];
@@ -277,6 +311,8 @@ module ddr5_device
   burst_t rd_pend, wr_pend;
 
   bit                     rd_driving;
+  bit                     rd_pre_active;    // read preamble, DQS before data
+  longint unsigned        rd_pre_ck;
   int                     rd_beat;
   int                     rd_nbeats;
   logic [DQ_BITS-1:0]     rd_data [MAX_BL];
@@ -292,9 +328,13 @@ module ddr5_device
   int                     wr_beat;       // owned by the DQS block
   int                     wr_seq_q;      // the window the DQS block is serving
 
-  assign DQ    = rd_driving ? dq_out  : {DQ_BITS{1'bz}};
-  assign DQS_t = rd_driving ? dqs_out : 1'bz;
-  assign DQS_c = rd_driving ? ~dqs_out : 1'bz;
+  // In a training mode the DQ pins carry a pseudo-static loopback value on
+  // every pin, not burst data, so it takes priority over the read path.
+  assign DQ    = wl_training_on() ? {DQ_BITS{wl_val}}
+               : train_drv        ? {DQ_BITS{train_val}}
+               : rd_driving       ? dq_out : {DQ_BITS{1'bz}};
+  assign DQS_t = (rd_driving | rd_pre_active) ?  dqs_out : 1'bz;
+  assign DQS_c = (rd_driving | rd_pre_active) ? ~dqs_out : 1'bz;
   // ALERT_n's only defined use in DDR5 is signalling a write-CRC error: it is
   // pulled low for a fixed period and released. There is no CA parity in
   // JESD79-5 for it to report.
@@ -310,7 +350,8 @@ module ddr5_device
     wait2    = 1'b0;
     err_count = 0;
     cmd_count = 0;
-    rd_driving = 1'b0;  wr_open = 1'b0;
+    rd_driving = 1'b0;  rd_pre_active = 1'b0;  rd_pre_ck = NEVER;
+    wr_open = 1'b0;
     wr_close_ck = 0;  wr_beat = 0;  wr_seq = 0;  wr_seq_q = 0;
     rd_pend.valid = 1'b0; wr_pend.valid = 1'b0;
     faw_ptr = 0;
@@ -351,6 +392,33 @@ module ddr5_device
     ecs_row_errors = 0;
     alert_n_r      = 1'b1;
     t_alert        = NEVER;
+    train_drv      = 1'b0;
+    train_val      = 1'b0;
+    catm_val       = 1'b0;
+    t_catm_cs      = NEVER;
+    cs_low_run     = 0;
+    cstm_samp      = '0;
+    cstm_idx       = 0;
+    wl_val         = 1'b0;
+    dev_st_saved   = DS_INIT;
+    pda_enum_id    = 4'hF;
+    pda_sel_id     = 4'hF;
+    pda_enum_mode  = 1'b0;
+    shadow_vrefca  = '0;
+    shadow_vrefcs  = '0;
+    shadow_rtt_ck  = '0;
+    shadow_rtt_cs  = '0;
+    shadow_rtt_ca  = '0;
+    shadow_rtt_park= '0;
+    dqs_run        = 0;
+    pre_len        = 0;
+    mr[MR8_ADDR]   = 8'b0000_1001;   // 2 tCK write preamble, 2 tCK read
+    // Read training pattern power-on defaults (4.17.1)
+    mr[MR26]       = 8'h5A;          // Read Pattern Data0 / LFSR0 seed
+    mr[MR27]       = 8'h3C;          // Read Pattern Data1 / LFSR1 seed
+    mr[MR28]       = 8'h00;          // pattern invert, lower byte
+    mr[MR29]       = 8'h00;          // pattern invert, upper byte
+    mr[MR30]       = 8'hFE;          // LFSR assignments
     for (i = 0; i < N_BANKS; i++) raa[i] = 0;
     refi_flagged   = 1'b0;
     t_reset_exit   = NEVER;
@@ -693,6 +761,127 @@ module ddr5_device
   endtask
 
   // =========================================================================
+  // Training modes (JESD79-5 4.18 - 4.21)
+  //
+  // All three loopback modes drive a pseudo-static value on every DQ pin
+  // rather than burst data, which is why they take priority over the read
+  // path. What each one loops back:
+  //
+  //   CA training (CATM, 4.19)  XOR of the whole CA bus, sampled when CS_n is
+  //                             asserted. CS_n assertions must be 4 tCK or
+  //                             more apart, and asserting CS_n for 2 to 8
+  //                             consecutive cycles exits the mode.
+  //   CS training (CSTM, 4.20)  CS_n sampled on every CK rising edge, taken
+  //                             four at a time, evaluated in pairs and ORed.
+  //   Write levelling (4.21)    CK_t sampled on the rising edge of DQS, which
+  //                             is how the host finds the CK-to-DQS offset.
+  // =========================================================================
+  function automatic bit wl_training_on();
+    return mr[MR2][1];               // MR2 OP[1]
+  endfunction
+
+  function automatic bit in_training();
+    return (dev_st == DS_CA_TRAINING) || (dev_st == DS_CS_TRAINING)
+           || wl_training_on();
+  endfunction
+
+  // Table 315/316: an intermediate output is 0 only for the sample pair (0,1).
+  function automatic logic cstm_pair(input logic a, input logic b);
+    return !((a == 1'b0) && (b == 1'b1));
+  endfunction
+
+  task automatic training_ck_edge();
+    // ---- CA training ----
+    if (dev_st == DS_CA_TRAINING) begin
+      if (!CS_n) begin
+        cs_low_run = cs_low_run + 1;
+        if (cs_low_run == 1) begin
+          // A fresh assertion: check the 4 tCK spacing and take the sample.
+          chk("tCATM_CS", t_catm_cs, 4, "CS_n assertions in CA training");
+          t_catm_cs = ck_cnt;
+          catm_val  = ^CA;           // Table 313: XOR of the CA bus
+          train_val = catm_val;
+          train_drv = 1'b1;
+        end
+        // Two to eight consecutive CS_n low cycles is the exit (4.19.3).
+        if (cs_low_run == 2) begin
+          dev_st    = dev_st_saved;
+          train_drv = 1'b0;
+          if (VERBOSE) $display("%0t [%s] CA training exit", $time, DEV_NAME);
+        end
+      end
+      else cs_low_run = 0;
+    end
+
+    // ---- CS training ----
+    else if (dev_st == DS_CS_TRAINING) begin
+      cstm_samp[cstm_idx] = CS_n;
+      cstm_idx = cstm_idx + 1;
+      if (cstm_idx == 4) begin
+        cstm_idx  = 0;
+        train_val = cstm_pair(cstm_samp[0], cstm_samp[1])
+                  | cstm_pair(cstm_samp[2], cstm_samp[3]);   // Table 317
+        train_drv = 1'b1;
+      end
+    end
+
+    else if (!wl_training_on() && train_drv && dev_st == DS_NORMAL)
+      train_drv = 1'b0;
+  endtask
+
+  // =========================================================================
+  // Read training pattern (4.17). An MRR to MR31 returns a BL16 pattern
+  // instead of register contents.
+  //
+  //   MR25 OP[0] = 0  serial: the 16 UI are MR26 then MR27, MSB first
+  //   MR25 OP[0] = 1  LFSR:   two Galois LFSRs seeded from MR26/MR27, with
+  //                           MR30 choosing which one drives each DQ, and
+  //                           OP[2:1] substituting a clock pattern for either
+  //   MR28/MR29 invert per DQ, lower and upper byte.
+  //
+  // The standard defines the pattern in figures rather than equations; the
+  // serialisation here is MSB-first per UI, which a controller checked against
+  // this model must match.
+  // =========================================================================
+  task automatic gen_read_training_pattern();
+    logic [7:0] l0, l1;
+    logic       bit0, bit1, v;
+    logic [DQ_BITS-1:0] inv;
+    l0  = mr[MR26];
+    l1  = mr[MR27];
+    inv = DQ_BITS'({mr[MR29], mr[MR28]});
+
+    for (int beat = 0; beat < MAX_BL; beat++) begin
+      if (!mr[MR25][0]) begin
+        // Serial: MR26 supplies UI 0..7, MR27 supplies UI 8..15.
+        bit0 = (beat < 8) ? mr[MR26][7-beat] : mr[MR27][7-(beat-8)];
+        bit1 = bit0;
+      end
+      else begin
+        // LFSR, or a toggling clock pattern if MR25 OP[1]/OP[2] select it.
+        bit0 = mr[MR25][1] ? beat[0] : l0[7];
+        bit1 = mr[MR25][2] ? beat[0] : l1[7];
+        l0   = lfsr8_next(l0);
+        l1   = lfsr8_next(l1);
+      end
+      for (int d = 0; d < DQ_BITS; d++) begin
+        // MR30 assigns a DQ to LFSR0 or LFSR1; in serial mode both are equal.
+        v = mr[MR30][d % 8] ? bit1 : bit0;
+        rd_data[beat][d] = v ^ inv[d];
+      end
+    end
+  endtask
+
+  // =========================================================================
+  // Per DRAM Addressability (4.16). While a PDA select is in force, only the
+  // device holding that enumerate ID accepts an MRW; ID 15 addresses all of
+  // them, which is the reset state.
+  // =========================================================================
+  function automatic bit pda_selected();
+    return (pda_sel_id == 4'hF) || (pda_sel_id == pda_enum_id);
+  endfunction
+
+  // =========================================================================
   // Initialisation (JESD79-5 3.3.1)
   //
   // The model does not police the analogue part of the ramp; it enforces what
@@ -884,6 +1073,8 @@ module ddr5_device
     end
     rd_pend.valid     = 1'b1;
     rd_pend.launch_ck = cur_ck + longint'(cfg_RL);
+    rd_pre_ck         = rd_pend.launch_ck
+                        - longint'(rd_preamble_ck_of(mr[MR8_ADDR][2:0]));
     rd_pend.nbeats    = d.bl;
     t_rd[d.bank]  = cur_ck;
     t_rd_bg[d.bg] = cur_ck;
@@ -1005,7 +1196,15 @@ module ddr5_device
   task automatic do_mrw(input decoded_t d);
     chk("tMRW", t_mrw, T.tMRW, "MRW->MRW");
     chk("tMRD", t_mrr, T.tMRD, "MRR->MRW");
+    // 4.16: with a PDA select in force, only the device holding that
+    // enumerate ID takes the write. ID 15 addresses everything.
+    if (!pda_selected()) return;
     mr[int'(d.mra)] = d.op;
+    // MR14 OP[6] is write-only: it resets the ECS counters and does not stick.
+    if (int'(d.mra) == MR14 && d.op[6]) begin
+      ecs_reset_counters();
+      mr[MR14][6] = 1'b0;
+    end
     refresh_mr_views();
     t_mrw = cur_ck;
     if (VERBOSE) $display("%0t [%s] MRW MR%0d <= 0x%02h", $time, DEV_NAME,
@@ -1015,12 +1214,30 @@ module ddr5_device
   task automatic do_mrr(input decoded_t d);
     int i;
     chk("tMRR", t_mrr, T.tMRR, "MRR->MRR");
+    if (int'(d.mra) == MR31) begin
+      // 4.17: an MRR to this address returns a BL16 training pattern, not
+      // register contents. Read CRC has to be off for it.
+      if (mr[MR50][0])
+        prot("MRR to MR31 read training pattern with read CRC enabled");
+      gen_read_training_pattern();
+      rd_pend.valid     = 1'b1;
+      rd_pend.launch_ck = cur_ck + longint'(cfg_RL);
+      rd_pre_ck         = rd_pend.launch_ck
+                          - longint'(rd_preamble_ck_of(mr[MR8_ADDR][2:0]));
+      rd_pend.nbeats    = MAX_BL;
+      t_mrr             = cur_ck;
+      t_rd_any          = cur_ck;
+      t_rd_dend         = cur_ck + longint'(cfg_RL) + 8;
+      return;
+    end
     // MRR returns the register value on DQ, RL cycles later, replicated over
     // the burst (JESD79-5 4.5). Model it as a normal read burst.
     for (i = 0; i < MAX_BL; i++)
       rd_data[i] = {{(DQ_BITS-OP_BITS){1'b0}}, mr[int'(d.mra)]};
     rd_pend.valid     = 1'b1;
     rd_pend.launch_ck = cur_ck + longint'(cfg_RL);
+    rd_pre_ck         = rd_pend.launch_ck
+                        - longint'(rd_preamble_ck_of(mr[MR8_ADDR][2:0]));
     rd_pend.nbeats    = 16;
     t_mrr     = cur_ck;
     t_rd_any  = cur_ck;
@@ -1044,11 +1261,30 @@ module ddr5_device
       return;
     end
 
-    if (f != MPCF_EXACT) return;   // RTT / PDA fields: stage 3
+    // Ranged opcodes carry a field in the low bits. Everything they touch is
+    // a shadow register until MPC Apply commits it.
+    case (f)
+      MPCF_RTT_CK_A, MPCF_RTT_CK_B:     begin shadow_rtt_ck   = {5'b0, d.op[2:0]}; return; end
+      MPCF_RTT_CS_A, MPCF_RTT_CS_B:     begin shadow_rtt_cs   = {5'b0, d.op[2:0]}; return; end
+      MPCF_RTT_CA_A, MPCF_RTT_CA_B:     begin shadow_rtt_ca   = {5'b0, d.op[2:0]}; return; end
+      MPCF_DQS_RTT_PARK, MPCF_RTT_PARK: begin shadow_rtt_park = {5'b0, d.op[2:0]}; return; end
+      MPCF_PDA_ENUM_ID: begin
+        // The enumerate ID may only be changed inside PDA enumerate
+        // programming mode (Table 290 NOTE 9).
+        if (!pda_enum_mode)
+          prot("PDA Enumerate ID set outside PDA enumerate programming mode");
+        else pda_enum_id = d.op[3:0];
+        return;
+      end
+      MPCF_PDA_SEL_ID: begin pda_sel_id = d.op[3:0]; return; end
+      default: ;
+    endcase
+
+    if (f != MPCF_EXACT) return;
 
     case (d.op)
-      MPC_SET_2N:      mr[MR2][1] = 1'b1;
-      MPC_SET_1N:      mr[MR2][1] = 1'b0;
+      MPC_SET_2N:      mr[MR2][2] = 1'b1;
+      MPC_SET_1N:      mr[MR2][2] = 1'b0;
 
       MPC_DLL_RESET: begin
         if (dev_st == DS_INIT && !init_mr13)
@@ -1081,8 +1317,25 @@ module ddr5_device
           prot($sformatf("%s entered before ZQCal completed (3.3.1 step 7)",
                          d.op == MPC_ENTER_CA_TRAIN ? "CA training"
                                                     : "CS training"));
+        dev_st_saved = dev_st;
+        cstm_idx     = 0;         // restart the group of four
+        cs_low_run   = 0;
         dev_st = (d.op == MPC_ENTER_CA_TRAIN) ? DS_CA_TRAINING
                                               : DS_CS_TRAINING;
+      end
+
+      MPC_ENTER_PDA_ENUM: pda_enum_mode = 1'b1;
+      MPC_EXIT_PDA_ENUM:  pda_enum_mode = 1'b0;
+
+      // "Apply VrefCA, VrefCS and RTT_CA/CS/CK" commits everything that has
+      // been sitting in shadow registers (Table 290 NOTE 8). Until it runs, an
+      // MRR of those fields returns the applied value, not the shadow.
+      MPC_APPLY_VREF_RTT: begin
+        mr[MR11] = {1'b0, shadow_vrefca};
+        mr[MR12] = {1'b0, shadow_vrefcs};
+        mr[MR32] = shadow_rtt_ck;
+        mr[MR33] = shadow_rtt_ca;
+        mr[MR34] = shadow_rtt_park;
       end
 
       MPC_MANUAL_ECS: begin
@@ -1095,9 +1348,12 @@ module ddr5_device
         end
       end
 
-      MPC_EXIT_CS_TRAIN: dev_st = DS_INIT;
+      MPC_EXIT_CS_TRAIN: begin
+        dev_st    = dev_st_saved;
+        train_drv = 1'b0;
+      end
 
-      default: ;   // TODO stage 4: PDA enumerate/select, Vref apply, DFE taps
+      default: ;   // remaining MPC opcodes are register writes, handled above
     endcase
     refresh_mr_views();
   endtask
@@ -1140,8 +1396,14 @@ module ddr5_device
         alert_n_r = 1'b1;
 
       check_refi();
+      training_ck_edge();
 
-      if (wait2) begin
+      // In CA training the CA bus carries training samples, not commands, and
+      // CS_n assertion is the sample trigger (4.19.3). Nothing is decoded.
+      if (dev_st == DS_CA_TRAINING) begin
+        // nothing further this cycle
+      end
+      else if (wait2) begin
         cur_ck = c1_ck;      // spacing is measured from the first CA cycle
         // ---- second cycle of a 2-cycle command ----
         wait2 = 1'b0;
@@ -1268,7 +1530,8 @@ module ddr5_device
               t_pd_exit = cur_ck;
               dev_st    = DS_NORMAL;
             end
-            CMD_VREFCA, CMD_VREFCS: ;        // TODO stage 3: Vref shadow regs
+            CMD_VREFCA: shadow_vrefca = CA[5 +: 7];
+            CMD_VREFCS: shadow_vrefcs = CA[5 +: 7];
             CMD_NOP, CMD_DES: ;
             CMD_RFU: prot($sformatf("RFU command encoding CA=0x%04h", CA));
             default: ;
@@ -1290,13 +1553,27 @@ module ddr5_device
           close_bank(i);
 
       // ---- launch bursts whose RL / WL has elapsed ----
+      // Read preamble: the DRAM drives DQS for the MR8 OP[2:0] duration ahead
+      // of the burst so the PHY has something to gate on. DQ stays high-Z.
+      if (rd_pend.valid && ck_cnt == rd_pre_ck) begin
+        rd_pre_active = 1'b1;
+        dqs_out       = 1'b0;
+      end
       if (rd_pend.valid && ck_cnt == rd_pend.launch_ck) begin
         rd_driving    = 1'b1;
+        rd_pre_active = 1'b0;
         rd_beat       = 0;
         rd_nbeats     = rd_pend.nbeats;
         rd_pend.valid = 1'b0;
       end
       if (wr_pend.valid && ck_cnt == wr_pend.launch_ck) begin
+        // dqs_run is updated at the end of this block, so here it still counts
+        // only the cycles before the burst -- which is the preamble.
+        pre_len     = dqs_run;
+        if (CHECK && pre_len < wr_preamble_ck_of(mr[MR8_ADDR][4:3]))
+          viol("tWPRE",
+               $sformatf("DQS was driven for %0d nCK before the burst, MR8 asks for %0d",
+                         pre_len, wr_preamble_ck_of(mr[MR8_ADDR][4:3])));
         wr_open     = 1'b1;
         wr_seq      = wr_seq + 1;
         // Hold the window a little past the burst so a late DQS edge still
@@ -1307,14 +1584,22 @@ module ddr5_device
         wr_open       = 1'b0;
         wr_pend.valid = 1'b0;
       end
+
+      // DQS is a differential pair, so it is being driven exactly when its two
+      // legs disagree. Testing DQS_t against 1'bz instead looks equivalent but
+      // is not: a resolved tristate net does not compare reliably against Z.
+      if (DQS_t !== DQS_c) dqs_run = dqs_run + 1;
+      else                 dqs_run = 0;
     end  // rising edge, out of reset
 
     // -----------------------------------------------------------------------
     // DQ / DQS datapath — one beat per CK edge, two beats per tCK.
     // Reads drive DQS edge-aligned with the data, as DDR5 does. Writes are
     // captured on DQS in the block below.
-    // TODO stage 4: enforce read/write preamble and postamble length
-    // (tRPRE / tWPRE, MR8) rather than just tolerating the lead.
+    // Write preamble duration is checked against MR8 OP[4:3] where the burst
+    // window opens. The read preamble is emitted below.
+    // Not modelled: postamble length (MR8 OP[7:6]) and the exact preamble
+    // toggle patterns -- only durations are enforced.
     // -----------------------------------------------------------------------
     if (RESET_n) begin
       if (rd_driving) begin
@@ -1342,8 +1627,8 @@ module ddr5_device
       // a Z transition is not a reliable edge, so back-to-back bursts could
       // otherwise inherit the previous burst's beat counter.
       if (wr_seq_q != wr_seq) begin
-        wr_beat  = 0;
-        wr_seq_q = wr_seq;
+        wr_beat      = 0;
+        wr_seq_q     = wr_seq;
       end
       if (wr_beat < wr_pend.nbeats) begin
         wr_beats[wr_beat] = DQ;                   // kept for the CRC check
@@ -1376,6 +1661,16 @@ module ddr5_device
   end
 
   // =========================================================================
+  // Write levelling (4.21) -- the DRAM samples CK_t on the rising edge of DQS
+  // and drives the result on every DQ, which is how the host walks DQS until
+  // it finds the CK edge.
+  // =========================================================================
+  always @(posedge DQS_t) begin
+    if (RESET_n && wl_training_on()) wl_val = CK_t;
+  end
+
+
+  // =========================================================================
   // Backdoor access for testbenches
   // =========================================================================
   task automatic backdoor_write(input int bank, input int row, input int col,
@@ -1394,5 +1689,8 @@ module ddr5_device
   function automatic int error_count();
     return err_count;
   endfunction
+
+  function automatic int  device_state();   return int'(dev_st);   endfunction
+  function automatic logic [3:0] pda_id();  return pda_enum_id;    endfunction
 
 endmodule

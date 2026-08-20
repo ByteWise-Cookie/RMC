@@ -112,7 +112,9 @@ module dfi_ddr5_phy
   // Phase-0 values; other phases go through dfi_pkg::lat_cycles/lat_phase.
   // Read data is presented one dfi cycle after capture, and the capture group
   // is itself one cycle after the enable was driven, hence the +2.
-  assign t_phy_wrlat = lat_cycles(0, wl_cur, G);
+  // Two dfi cycles earlier than the bare WL, because the write data goes
+  // through two extra register stages so DQS can lead it by the preamble.
+  assign t_phy_wrlat = lat_cycles(0, wl_cur, G) - 2;
   assign t_rddata_en = lat_cycles(0, rl_cur, G);
   assign t_phy_rdlat = lat_cycles(0, rl_cur, G) + 2;
 
@@ -122,9 +124,9 @@ module dfi_ddr5_phy
   // =========================================================================
   logic [G*CA_BITS-1:0]   ca_q;
   logic [G*N_CS-1:0]      cs_q;
-  logic [G-1:0]           wren_q;
-  logic [G*PH_DATA_W-1:0] wrd_q;
-  logic [G*PH_MASK_W-1:0] wrm_q;
+  logic [G-1:0]           wren_q,  wren_q2,  wren_q3;
+  logic [G*PH_DATA_W-1:0] wrd_q,   wrd_q2,   wrd_q3;
+  logic [G*PH_MASK_W-1:0] wrm_q,   wrm_q2,   wrm_q3;
   logic [G-1:0]           rden_q;
 
   always @(posedge dfi_clk) begin
@@ -133,6 +135,14 @@ module dfi_ddr5_phy
     wren_q <= dfi.wrdata_en;
     wrd_q  <= dfi.wrdata;
     wrm_q  <= dfi.wrdata_mask;
+    // Two extra stages on the write data. DQS is enabled from the earlier
+    // stages, so the strobe leads the data by two dfi cycles and the DRAM sees
+    // a preamble of 2*G tCK -- enough for MR8's 2 tCK minimum at every gear
+    // ratio. One stage is not enough: the unregistered enable is asserted in
+    // the same timestep the DRAM samples on, so it contributes no measurable
+    // lead, leaving only 1 tCK at 1:1.
+    wren_q2 <= wren_q;   wrd_q2 <= wrd_q;   wrm_q2 <= wrm_q;
+    wren_q3 <= wren_q2;  wrd_q3 <= wrd_q2;  wrm_q3 <= wrm_q2;
     rden_q <= dfi.rddata_en;
   end
 
@@ -186,23 +196,23 @@ module dfi_ddr5_phy
 
   initial dqs_drv = 1'b0;
 
-  assign dq_oe = wren_q[ck_phase];
+  assign dq_oe = wren_q3[ck_phase];
 
   // DQS is enabled a full dfi cycle ahead of the data, off the unregistered
   // enable. That lead is the write preamble: the DRAM's capture window has not
   // opened yet, so those edges are ignored, and the pin is never driven from Z
   // on the same edge the DRAM is sampling.
-  assign dqs_oe = (|dfi.wrdata_en) | (|wren_q);
+  assign dqs_oe = (|dfi.wrdata_en) | (|wren_q) | (|wren_q2) | (|wren_q3);
 
   // Low half of a phase is the rising-edge beat, high half the falling one.
   always_comb begin
     if (ck_int) begin
-      dq_drv = wrd_q[ck_phase*PH_DATA_W +: DQ_BITS];
-      dm_drv = ~wrm_q[ck_phase*PH_MASK_W +: (DQ_BITS/8)];
+      dq_drv = wrd_q3[ck_phase*PH_DATA_W +: DQ_BITS];
+      dm_drv = ~wrm_q3[ck_phase*PH_MASK_W +: (DQ_BITS/8)];
     end
     else begin
-      dq_drv = wrd_q[ck_phase*PH_DATA_W + DQ_BITS +: DQ_BITS];
-      dm_drv = ~wrm_q[ck_phase*PH_MASK_W + (DQ_BITS/8) +: (DQ_BITS/8)];
+      dq_drv = wrd_q3[ck_phase*PH_DATA_W + DQ_BITS +: DQ_BITS];
+      dm_drv = ~wrm_q3[ck_phase*PH_MASK_W + (DQ_BITS/8) +: (DQ_BITS/8)];
     end
   end
 
@@ -300,7 +310,9 @@ module dfi_ddr5_phy
     @(negedge dfi.phymstr_ack);
   endtask
 
-  // TODO stage 4: frequency change (dfi_freq_ratio / dfi_freq_fsp).
+  // Not modelled: frequency change (dfi_freq_ratio / dfi_freq_fsp), DQS gate
+  // training and per-bit deskew. The DRAM does emit a read preamble, so a PHY
+  // that wants to model gating has an edge to gate on.
 
   // More than one rank selected in a phase is a fabric bug, not a DRAM one.
   always @(posedge dfi_clk) begin

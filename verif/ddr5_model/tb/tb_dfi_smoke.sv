@@ -266,8 +266,12 @@ module tb_dfi_smoke #(
     idle_dfi(2);
     $display("    PHY reports t_phy_wrlat=%0d t_rddata_en=%0d t_phy_rdlat=%0d",
              t_phy_wrlat, t_rddata_en, t_phy_rdlat);
-    if (t_phy_wrlat != WL_TGT/G || t_rddata_en != RL_TGT/G) begin
-      $display("FAIL: exported latencies do not match WL/G and RL/G");
+    // The PHY runs write data through two extra register stages so DQS can
+    // lead it by the write preamble, so wrlat is two cycles earlier than the
+    // bare WL/G.
+    if (t_phy_wrlat != WL_TGT/G - 2 || t_rddata_en != RL_TGT/G) begin
+      $display("FAIL: exported latencies %0d/%0d, expected %0d/%0d",
+               t_phy_wrlat, t_rddata_en, WL_TGT/G - 2, RL_TGT/G);
       fails++;
     end
 

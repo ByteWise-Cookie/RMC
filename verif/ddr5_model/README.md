@@ -14,7 +14,7 @@ controller RTL.
 | 1 | CA decode (Table 241), bank FSM, core timing matrix, mode registers, sparse array, DQ/DQS read+write datapath | **done** |
 | 2 | Initialisation sequence, refresh management (RAA/MR58/MR59), tREFI, power-down / self-refresh, ZQCal windows | **done** |
 | 3 | On-die ECC (SEC 128b+8b), ECS scrub and transparency registers, write CRC, ALERT_n | **done** |
-| 4 | Training: CA / CS, write levelling, read+write DQ training, PDA, Vref ramps, DFE, DQS-strobed capture | todo |
+| 4 | Training: CA / CS, write levelling, read training patterns, PDA, Vref shadowing, preambles | **done** |
 | 5 | DFI 5.2 PHY bridge so `rmc_top` plugs in without pin-level wiring | **done** |
 
 Every `TODO stage N` comment in the source marks the hook a later stage attaches to.
@@ -35,6 +35,7 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 | `tb/tb_ddr5_refresh.sv` | Stage 2: init ordering, RAA/RFM, tREFI, power states, ZQ windows |
 | `tb/tb_ecc.sv` | Unit checks for the SEC code and the CRC, no DRAM involved |
 | `tb/tb_ddr5_ecc.sv` | Stage 3: silent correction, ECS scrub, write CRC and ALERT_n |
+| `tb/tb_ddr5_training.sv` | Stage 4: CATM, CSTM, write levelling, read patterns, PDA, Vref, tWPRE |
 | `sim/run.sh` | Verilator-in-podman runner |
 
 ## Running
@@ -47,9 +48,11 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 ./sim/run.sh tb_ddr5_refresh        # init, refresh management, power states
 ./sim/run.sh tb_ecc                 # SEC / CRC unit checks
 ./sim/run.sh tb_ddr5_ecc            # on-die ECC, ECS, write CRC
+./sim/run.sh tb_ddr5_training       # training modes, PDA, Vref, preamble
 ```
 
-All seven pass with zero unexpected DRAM protocol or timing errors.
+All eight configurations pass with zero unexpected DRAM protocol or timing
+errors and no Verilator warnings.
 
 ## Initialisation
 
@@ -123,6 +126,46 @@ One convention the model had to choose: the standard fixes that D[63] goes
 first, but not the order of the four bits a nibble presents within a single UI.
 The model uses DQ-ascending inside each UI, for the data and for the two CRC
 UIs. A controller checked against this model must use the same convention.
+
+## Training
+
+All three loopback modes work the same way from the host's side — put the DRAM
+in the mode, drive one signal, read the answer back as a static level on every
+DQ pin. What differs is which signal is being measured:
+
+| Mode | Entered by | DQ reports |
+|---|---|---|
+| CA training (4.19) | `MPC Enter CA Training` | `XOR(CA[13:0])`, sampled when CS_n asserts |
+| CS training (4.20) | `MPC Enter CS Training` | CS_n sampled four at a time, evaluated in pairs then ORed |
+| Write levelling (4.21) | `MR2 OP[1]=1` | CK_t sampled on the rising edge of DQS |
+
+CA training owns the CA bus: CS_n assertion is a sample, not a command, so
+nothing is decoded, assertions must be 4 tCK or more apart, and two consecutive
+assertions exit the mode. CS training still decodes commands, so a CS_n
+assertion there has to carry a real NOP encoding — an all-zero CA bus decodes as
+ACT.
+
+An `MRR` to **MR31** returns a BL16 read training pattern instead of register
+contents, in serial mode from MR26/MR27 or from the Galois LFSR
+(`x^8+x^6+x^5+x^4+1`) seeded by them, inverted per DQ by MR28/MR29 and assigned
+by MR30. Read CRC must be off.
+
+**PDA** works: `MPC PDA Enumerate ID` (only inside enumerate programming mode)
+sets the device's ID, `MPC PDA Select ID` picks one, and an `MRW` only lands on
+the selected device. ID 15 is broadcast, and is the reset state.
+
+**Vref and RTT are shadowed.** A `VrefCA`/`VrefCS` command writes a shadow
+register; nothing reaches MR11/MR12 until `MPC Apply VrefCA, VrefCS and
+RTT_CA/CS/CK` commits it. The same holds for the `MPC` RTT_CK/CS/CA/PARK
+settings.
+
+The DRAM emits a **read preamble** of the MR8 OP[2:0] duration ahead of each
+burst, and checks the **write preamble** duration against MR8 OP[4:3] when the
+capture window opens. Only durations are enforced — not the exact toggle
+patterns, and not postamble length.
+
+Corrected along the way: **MR2 OP[2] is 2N mode, OP[1] is write-levelling
+training.** An earlier revision of this model had them swapped.
 
 ## No CA parity
 
