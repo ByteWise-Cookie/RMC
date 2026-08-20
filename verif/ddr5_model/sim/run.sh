@@ -15,7 +15,7 @@ VEXTRA="$*"
 IMAGE="${DDR5_SIM_IMAGE:-docker.io/verilator/verilator:latest}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-SRCS="rtl/ddr5_pkg.sv rtl/ddr5_timing_pkg.sv rtl/dfi_pkg.sv \
+SRCS="rtl/ddr5_pkg.sv rtl/ddr5_timing_pkg.sv rtl/ddr5_ecc_pkg.sv rtl/dfi_pkg.sv \
       rtl/ddr5_device.sv rtl/dfi_if.sv rtl/dfi_ddr5_phy.sv tb/${TOP}.sv"
 
 podman run --rm --entrypoint sh \

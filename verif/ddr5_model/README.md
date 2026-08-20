@@ -13,7 +13,7 @@ controller RTL.
 |---|---|---|
 | 1 | CA decode (Table 241), bank FSM, core timing matrix, mode registers, sparse array, DQ/DQS read+write datapath | **done** |
 | 2 | Initialisation sequence, refresh management (RAA/MR58/MR59), tREFI, power-down / self-refresh, ZQCal windows | **done** |
-| 3 | On-die ECC (SEC 128b+8b), ECS scrubbing, write CRC | todo |
+| 3 | On-die ECC (SEC 128b+8b), ECS scrub and transparency registers, write CRC, ALERT_n | **done** |
 | 4 | Training: CA / CS, write levelling, read+write DQ training, PDA, Vref ramps, DFE, DQS-strobed capture | todo |
 | 5 | DFI 5.2 PHY bridge so `rmc_top` plugs in without pin-level wiring | **done** |
 
@@ -25,6 +25,7 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 |---|---|
 | `rtl/ddr5_pkg.sv` | Organization, command enum, CA decode, MPC opcodes, MR map, burst order |
 | `rtl/ddr5_timing_pkg.sv` | Speed-bin timing tables, resolved to whole nCK at elaboration |
+| `rtl/ddr5_ecc_pkg.sv` | SEC(136,128) code and the ATM-8 CRC |
 | `rtl/ddr5_device.sv` | The device model |
 | `rtl/dfi_pkg.sv` | DFI constants and the latency placement arithmetic |
 | `rtl/dfi_if.sv` | DFI 5.2 interface, signal set per the fabric spec |
@@ -32,6 +33,8 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 | `tb/tb_ddr5_smoke.sv` | Pin-level smoke test: MRW / ACT / WR / RD / PRE plus a tRCD negative test |
 | `tb/tb_dfi_smoke.sv` | DFI-level smoke test: same traffic driven as DFI phases |
 | `tb/tb_ddr5_refresh.sv` | Stage 2: init ordering, RAA/RFM, tREFI, power states, ZQ windows |
+| `tb/tb_ecc.sv` | Unit checks for the SEC code and the CRC, no DRAM involved |
+| `tb/tb_ddr5_ecc.sv` | Stage 3: silent correction, ECS scrub, write CRC and ALERT_n |
 | `sim/run.sh` | Verilator-in-podman runner |
 
 ## Running
@@ -42,9 +45,11 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 ./sim/run.sh tb_dfi_smoke -GG=1     # 1:1
 ./sim/run.sh tb_dfi_smoke -GG=4     # 1:4
 ./sim/run.sh tb_ddr5_refresh        # init, refresh management, power states
+./sim/run.sh tb_ecc                 # SEC / CRC unit checks
+./sim/run.sh tb_ddr5_ecc            # on-die ECC, ECS, write CRC
 ```
 
-All five pass with zero unexpected DRAM protocol or timing errors.
+All seven pass with zero unexpected DRAM protocol or timing errors.
 
 ## Initialisation
 
@@ -83,6 +88,41 @@ scheduler actually breaks, and the model reports it as a protocol error.
 `tREFI` is policed separately: the gap between two REFab may stretch to 5 x tREFI
 in normal mode and 9 x tREFI in FGR (4.13.3). Beyond that the model reports once
 per missed interval rather than every cycle.
+
+## On-die ECC, ECS and CRC
+
+**On-die ECC is invisible by design.** The DRAM computes 8 check bits over each
+128 data bits, and on a read it corrects any single-bit error before the data
+reaches DQ. A controller sees clean data and no signal at all — which is exactly
+what the tests assert. Per 4.35 a read does **not** repair the array; only ECS
+scrubs, and `tb_ddr5_ecc` checks that distinction directly.
+
+Geometry follows the standard: a x8 maps its burst to one code word, a x16
+splits into two (DQ[7:0] and DQ[15:8]) checked in parallel. `inject_bit_error()`
+flips a bit in the array without touching the check bits, so the next read of
+that block sees a genuine correctable error.
+
+The standard says the code is "fully specified by the H matrix" but leaves the
+matrix to the vendor. It is unobservable from outside the die, so this model
+builds its own valid SEC code with the required behaviour — zero syndrome means
+clean, a syndrome matching a column locates the bit, a syndrome matching nothing
+is a DUE. `tb_ecc` proves all 128 single-bit positions are located exactly, and
+that no double-bit error is ever silently accepted.
+
+ECS follows 4.36: manual mode via `MPC Manual ECS` (rejected unless MR14 OP[7]
+is set), spaced by tECSc, scrubbing corrections back into the array and feeding
+the transparency registers — EC in MR20, the worst row and its count in
+MR16–MR19, both behind the MR15 threshold filter.
+
+Write CRC is the ATM-8 HEC, `X^8 + X^2 + X^1 + 1`, initial state zero, D[63]
+sent first. The shift-register implementation was checked term for term against
+the standard's published `NewCRC[0]` equation — all 29 XOR terms agree. A
+mismatch sets MR50 OP[3] and pulls **ALERT_n** low.
+
+One convention the model had to choose: the standard fixes that D[63] goes
+first, but not the order of the four bits a nibble presents within a single UI.
+The model uses DQ-ascending inside each UI, for the data and for the two CRC
+UIs. A controller checked against this model must use the same convention.
 
 ## No CA parity
 

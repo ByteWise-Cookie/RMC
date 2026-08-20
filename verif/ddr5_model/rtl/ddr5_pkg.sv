@@ -191,6 +191,14 @@ package ddr5_pkg;
                              // OP[4] refresh mode (0=tRFC1, 1=tRFC2/FGR)
   parameter int MR8  = 8;    // read/write preamble
   parameter int MR13 = 13;   // tCCD_L / tDLLK
+  parameter int MR14 = 14;   // ECS mode, reset counters, row/code-word mode
+  parameter int MR15 = 15;   // ECS error threshold count, auto ECS in SR
+  parameter int MR16 = 16;   // EpRC row address R7:R0
+  parameter int MR17 = 17;   // EpRC row address R15:R8
+  parameter int MR18 = 18;   // EpRC BG/BA and R17:R16
+  parameter int MR19 = 19;   // EpRC error count REC5:REC0
+  parameter int MR20 = 20;   // ECS error counter EC
+  parameter int MR50 = 50;   // write/read CRC settings
   parameter int MR58 = 58;   // RFM required, RAAIMT, RAAMMT  (read only)
   parameter int MR59 = 59;   // RAA counter decrement per REF (read only)
 
@@ -231,6 +239,22 @@ package ddr5_pkg;
   parameter logic [1:0] BL_BC8_OTF  = 2'b01;
   parameter logic [1:0] BL_BL32     = 2'b10;
   parameter logic [1:0] BL_BL32_OTF = 2'b11;
+
+  // MR15 OP[2:0] ECS error threshold count per Gb (Table 360)
+  function automatic int ecs_threshold_of(input logic [2:0] code);
+    case (code)
+      3'b000: return 4;
+      3'b001: return 16;
+      3'b010: return 64;
+      3'b011: return 256;      // default
+      3'b100: return 1024;
+      3'b101: return 4096;
+      default: return 256;     // 110B / 111B are RFU
+    endcase
+  endfunction
+
+  // Row Error Threshold Count, Table 363 -- fixed at 4.
+  parameter int ECS_RETC = 4;
 
   // MR0 OP[6:2] CAS latency: code 0 -> RL 22, +2 per step (Table 26)
   function automatic int mr0_to_rl(input logic [4:0] code);

@@ -15,6 +15,7 @@
 module ddr5_device
   import ddr5_pkg::*;
   import ddr5_timing_pkg::*;
+  import ddr5_ecc_pkg::*;
 #(
   parameter int DQ_BITS   = 16,        // x4 / x8 / x16
   parameter int BG_BITS   = 2,         // 2 for x16, 3 for x4/x8
@@ -36,7 +37,9 @@ module ddr5_device
   parameter bit         RFM_REQUIRED = 1'b1,
   parameter logic [3:0] RAAIMT_CODE  = 4'b1001,   // 72 normal / 36 FGR
   parameter logic [2:0] RAAMMT_CODE  = 3'b100,    // 4x RAAIMT
-  parameter logic [1:0] RAADEC_CODE  = 2'b00      // REF decrements by RAAIMT
+  parameter logic [1:0] RAADEC_CODE  = 2'b00,     // REF decrements by RAAIMT
+  // ALERT_n pulse width, in tCK, used to flag a write-CRC error.
+  parameter int         ALERT_PW_CK  = 8
 )(
   input  wire                      CK_t,
   input  wire                      CK_c,
@@ -55,6 +58,17 @@ module ddr5_device
   localparam int N_BANKS  = N_BG * N_BA;
   localparam int N_COL    = 1 << COL_BITS;
   localparam int MAX_BL   = 16;
+
+  // On-die ECC geometry (JESD79-5 4.35). A x8 part maps its whole burst to one
+  // 128-bit code word; a x16 splits into two, DQ[7:0] and DQ[15:8], fetched
+  // from two internal banks at the same external bank address and checked in
+  // parallel. A x4 transfers only 64 bits per burst and the real part fetches
+  // a second 64-bit section internally to complete the code word; the model
+  // keeps the pair local to one block instead, which is invisible to a
+  // controller because the check bits never leave the die.
+  localparam int LANE_W  = (DQ_BITS >= 8) ? 8 : DQ_BITS;
+  localparam int N_LANES = (DQ_BITS >= 8) ? (DQ_BITS/8) : 1;
+  localparam int CW_BITS = MAX_BL * LANE_W;
 
   ddr5_timing_t T;
   initial T = get_timing(SPEED_BIN, DENSITY);
@@ -166,6 +180,28 @@ module ddr5_device
 
   // ---- power states ----
   longint unsigned t_pde, t_sre;
+
+  // ---- on-die ECC ----
+  ecc_col_t        H [ECC_DATA_BITS];
+  logic [7:0]      ecc_store [longint unsigned];   // key = block, lane packed
+  int              ecc_ce_count;                   // corrected single-bit
+  int              ecc_due_count;                  // detected, uncorrected
+
+  // ---- ECS (Error Check and Scrub) ----
+  longint unsigned t_ecs;              // last manual ECS command
+  int              ecs_bank, ecs_row, ecs_blk;
+  int              ecs_raw_errors;     // before the threshold filter
+  int              ecs_ec;             // MR20
+  int              ecs_eprc;           // MR19, errors in the worst row
+  int              ecs_eprc_row;
+  int              ecs_eprc_bank;
+  int              ecs_row_errors;     // errors seen in the row being scanned
+
+  // ---- write CRC ----
+  logic [DQ_BITS-1:0] wr_crc_rx [2];   // the two CRC UIs after the burst
+  logic [DQ_BITS-1:0] wr_beats  [MAX_BL];
+  logic               alert_n_r;
+  longint unsigned    t_alert;
   longint unsigned t_pd_exit, t_sr_exit;
 
   // =========================================================================
@@ -252,12 +288,17 @@ module ddr5_device
   // race-free way to hand data from a PHY model driving DQ on CK edges.
   bit                     wr_open;       // capture window, owned by the CK block
   longint unsigned        wr_close_ck;
+  int                     wr_seq;        // bumped by the CK block per window
   int                     wr_beat;       // owned by the DQS block
+  int                     wr_seq_q;      // the window the DQS block is serving
 
   assign DQ    = rd_driving ? dq_out  : {DQ_BITS{1'bz}};
   assign DQS_t = rd_driving ? dqs_out : 1'bz;
   assign DQS_c = rd_driving ? ~dqs_out : 1'bz;
-  assign ALERT_n = 1'b1;   // TODO stage 2: CA parity / CRC / ECS error assert
+  // ALERT_n's only defined use in DDR5 is signalling a write-CRC error: it is
+  // pulled low for a fixed period and released. There is no CA parity in
+  // JESD79-5 for it to report.
+  assign ALERT_n = alert_n_r;
 
   // =========================================================================
   // Reset / init
@@ -269,8 +310,8 @@ module ddr5_device
     wait2    = 1'b0;
     err_count = 0;
     cmd_count = 0;
-    rd_driving = 1'b0;  wr_open = 1'b0;  wr_was_open = 1'b0;
-    wr_close_ck = 0;  wr_beat = 0;
+    rd_driving = 1'b0;  wr_open = 1'b0;
+    wr_close_ck = 0;  wr_beat = 0;  wr_seq = 0;  wr_seq_q = 0;
     rd_pend.valid = 1'b0; wr_pend.valid = 1'b0;
     faw_ptr = 0;
     for (i = 0; i < 4; i++) faw_q[i] = NEVER;
@@ -294,6 +335,22 @@ module ddr5_device
     mr[MR59] = {RAADEC_CODE, 6'b0};
     refresh_mr_views();
 
+    build_h(H);
+    ecc_store.delete();
+    ecc_ce_count   = 0;
+    ecc_due_count  = 0;
+    t_ecs          = NEVER;
+    ecs_bank       = 0;
+    ecs_row        = 0;
+    ecs_blk        = 0;
+    ecs_raw_errors = 0;
+    ecs_ec         = 0;
+    ecs_eprc       = 0;
+    ecs_eprc_row   = 0;
+    ecs_eprc_bank  = 0;
+    ecs_row_errors = 0;
+    alert_n_r      = 1'b1;
+    t_alert        = NEVER;
     for (i = 0; i < N_BANKS; i++) raa[i] = 0;
     refi_flagged   = 1'b0;
     t_reset_exit   = NEVER;
@@ -403,6 +460,236 @@ module ddr5_device
     for (i = 0; i < N_BANKS; i++)
       if (bank_st[i] != BS_IDLE)
         prot($sformatf("REFab with bank %0d not precharged", i));
+  endtask
+
+  // =========================================================================
+  // On-die ECC (JESD79-5 4.35)
+  //
+  // Check bits are computed over a whole BL16 column block, one code word per
+  // byte lane. On a read the DRAM corrects any single-bit error before handing
+  // data back and, per the standard, does NOT write the correction into the
+  // array -- only ECS scrubs. None of this is visible on the DQ pins, which is
+  // the point: a controller sees clean data and finds out about the error rate
+  // through the ECS transparency registers.
+  // =========================================================================
+  function automatic longint unsigned ecc_key(input int bank, input int row,
+                                              input int blk, input int lane);
+    return (longint'(bank) << (ROW_BITS + COL_BITS + 4))
+         | (longint'(row)  << (COL_BITS + 4))
+         | (longint'(blk)  << 4)
+         |  longint'(lane);
+  endfunction
+
+  function automatic logic [ECC_DATA_BITS-1:0] ecc_gather(input int bank,
+                                                          input int row,
+                                                          input int blk,
+                                                          input int lane);
+    logic [ECC_DATA_BITS-1:0] w;
+    logic [DQ_BITS-1:0]       v;
+    longint unsigned          k;
+    w = '0;
+    for (int off = 0; off < MAX_BL; off++) begin
+      k = mem_key(bank, row, blk*MAX_BL + off);
+      v = mem.exists(k) ? mem[k] : '0;
+      w[off*LANE_W +: LANE_W] = v[lane*LANE_W +: LANE_W];
+    end
+    return w;
+  endfunction
+
+  task automatic ecc_scatter(input int bank, input int row, input int blk,
+                             input int lane,
+                             input logic [ECC_DATA_BITS-1:0] w);
+    longint unsigned k;
+    logic [DQ_BITS-1:0] v;
+    for (int off = 0; off < MAX_BL; off++) begin
+      k = mem_key(bank, row, blk*MAX_BL + off);
+      v = mem.exists(k) ? mem[k] : '0;
+      v[lane*LANE_W +: LANE_W] = w[off*LANE_W +: LANE_W];
+      mem[k] = v;
+    end
+  endtask
+
+  // Recompute and store the check bits for a block. Called when a write burst
+  // completes; a partial (BC8) burst is the read-modify-write case, and
+  // gathering the whole block before recomputing is exactly that.
+  task automatic ecc_update_block(input int bank, input int row, input int blk);
+    for (int lane = 0; lane < N_LANES; lane++)
+      ecc_store[ecc_key(bank, row, blk, lane)] =
+          ecc_check_bits(ecc_gather(bank, row, blk, lane), H);
+  endtask
+
+  // Correct one lane into `w`. Returns the ecc_locate result so the caller can
+  // tell no-error from corrected from DUE.
+  function automatic int ecc_correct_lane(input int bank, input int row,
+                                          input int blk, input int lane,
+                                          output logic [ECC_DATA_BITS-1:0] w);
+    longint unsigned k;
+    int loc;
+    k = ecc_key(bank, row, blk, lane);
+    w = ecc_gather(bank, row, blk, lane);
+    if (!ecc_store.exists(k)) return -1;      // never written: nothing to check
+    loc = ecc_locate(ecc_syndrome(w, ecc_store[k], H), H);
+    if (loc >= 0 && loc < ECC_DATA_BITS) w[loc] = ~w[loc];
+    return loc;
+  endfunction
+
+  // Flip a bit in the array without touching the check bits, so the next read
+  // of that block sees a genuine correctable error.
+  task automatic inject_bit_error(input int bank, input int row, input int col,
+                                  input int bit_idx);
+    longint unsigned k;
+    logic [DQ_BITS-1:0] v;
+    k = mem_key(bank, row, col);
+    v = mem.exists(k) ? mem[k] : '0;
+    v[bit_idx] = ~v[bit_idx];
+    mem[k] = v;
+  endtask
+
+  function automatic int ecc_corrected_count(); return ecc_ce_count;  endfunction
+  function automatic int ecc_due_total();       return ecc_due_count; endfunction
+
+  // =========================================================================
+  // ECS -- Error Check and Scrub (JESD79-5 4.36)
+  //
+  // Unlike a read, ECS writes the correction back. It walks an internal
+  // address counter, and the error counters feed the transparency registers:
+  // EC (MR20) counts rows or code words with errors depending on MR14 OP[5],
+  // EpRC (MR16-19) tracks the worst row and its address. Both are filtered by
+  // the threshold in MR15 OP[2:0], so small error counts stay invisible.
+  // =========================================================================
+  function automatic int ecs_threshold();
+    return ecs_threshold_of(mr[MR15][2:0]);
+  endfunction
+
+  task automatic ecs_publish();
+    mr[MR16] = 8'(ecs_eprc_row[7:0]);
+    mr[MR17] = 8'(ecs_eprc_row[15:8]);
+    mr[MR18] = {1'b0,
+                3'(ecs_eprc_bank / N_BA),          // BG2:BG0
+                2'(ecs_eprc_bank % N_BA),          // BA1:BA0
+                2'(ecs_eprc_row >> 16)};           // R17:R16
+    mr[MR19] = {2'b0, 6'(ecs_eprc > 63 ? 63 : ecs_eprc)};
+    mr[MR20] = 8'(ecs_ec > 255 ? 255 : ecs_ec);
+  endtask
+
+  task automatic ecs_reset_counters();
+    ecs_raw_errors = 0;
+    ecs_ec         = 0;
+    ecs_eprc       = 0;
+    ecs_eprc_row   = 0;
+    ecs_eprc_bank  = 0;
+    ecs_row_errors = 0;
+    ecs_publish();
+  endtask
+
+  // Scan and scrub one code-word block, then advance the internal counter.
+  task automatic ecs_step();
+    logic [ECC_DATA_BITS-1:0] w;
+    int loc, found;
+    found = 0;
+    for (int lane = 0; lane < N_LANES; lane++) begin
+      loc = ecc_correct_lane(ecs_bank, ecs_row, ecs_blk, lane, w);
+      if (loc >= 0) begin
+        found++;
+        if (loc < ECC_DATA_BITS) ecc_scatter(ecs_bank, ecs_row, ecs_blk, lane, w);
+        // A check-bit error scrubs by simply rewriting the check bits.
+        ecc_store[ecc_key(ecs_bank, ecs_row, ecs_blk, lane)] =
+            ecc_check_bits(w, H);
+      end
+      else if (loc == -2) ecc_due_count++;
+    end
+
+    if (found > 0) begin
+      ecs_raw_errors  = ecs_raw_errors + found;
+      ecs_row_errors  = ecs_row_errors + found;
+      // The threshold filter masks counts below the programmed value.
+      if (ecs_raw_errors > ecs_threshold()) begin
+        // MR14 OP[5]: 0 counts rows with errors, 1 counts code words.
+        if (mr[MR14][5]) ecs_ec = ecs_ec + found;
+        else if (ecs_row_errors == found) ecs_ec = ecs_ec + 1;
+      end
+      if (ecs_row_errors > ecs_eprc && ecs_row_errors >= ECS_RETC) begin
+        ecs_eprc      = ecs_row_errors;
+        ecs_eprc_row  = ecs_row;
+        ecs_eprc_bank = ecs_bank;
+      end
+      ecs_publish();
+    end
+
+    // Advance: column block, then row, then bank. The counters reset when the
+    // bank group counter wraps (4.36.3).
+    ecs_blk = ecs_blk + 1;
+    if (ecs_blk >= (N_COL/MAX_BL)) begin
+      ecs_blk        = 0;
+      ecs_row        = ecs_row + 1;
+      ecs_row_errors = 0;
+      if (ecs_row >= (1 << ROW_BITS)) begin
+        ecs_row  = 0;
+        ecs_bank = ecs_bank + 1;
+        if (ecs_bank >= N_BANKS) begin
+          ecs_bank = 0;
+          ecs_reset_counters();
+        end
+      end
+    end
+  endtask
+
+  // =========================================================================
+  // Write CRC (JESD79-5 4.37)
+  //
+  // Enabled per nibble by MR50 OP[2:1]. The burst grows by two UI which carry
+  // one CRC-8 per nibble over that nibble's 64 data bits. A mismatch sets the
+  // MR50 error status bit and pulls ALERT_n low.
+  //
+  // The standard fixes the polynomial and that D[63] is sent first, but the
+  // model has to pick an order for the four bits a nibble presents in the same
+  // UI. It uses DQ-ascending within each UI, for both the data and the two CRC
+  // UIs; a controller checked against this model must use the same convention.
+  // =========================================================================
+  function automatic bit wr_crc_enabled();
+    return mr[MR50][1] | mr[MR50][2];
+  endfunction
+
+  function automatic logic [63:0] crc_data_of_nibble(input int nib);
+    logic [63:0] d;
+    d = '0;
+    for (int beat = 0; beat < MAX_BL; beat++)
+      for (int k = 0; k < 4; k++)
+        d[63 - (beat*4 + k)] = wr_beats[beat][nib*4 + k];
+    return d;
+  endfunction
+
+  function automatic logic [7:0] crc_rx_of_nibble(input int nib);
+    logic [7:0] c;
+    c = '0;
+    for (int u = 0; u < 2; u++)
+      for (int k = 0; k < 4; k++)
+        c[7 - (u*4 + k)] = wr_crc_rx[u][nib*4 + k];
+    return c;
+  endfunction
+
+  task automatic check_write_crc();
+    logic [7:0] want, got;
+    bit         bad;
+    bad = 1'b0;
+    for (int nib = 0; nib < DQ_BITS/4; nib++) begin
+      // MR50 OP[1] covers the lower nibble of a byte lane, OP[2] the upper.
+      if (!mr[MR50][1 + (nib % 2)]) continue;
+      want = crc8_d64(crc_data_of_nibble(nib));
+      got  = crc_rx_of_nibble(nib);
+      if (want !== got) begin
+        bad = 1'b1;
+        if (CHECK)
+          $display("%0t [%s] WRITE CRC ERROR nibble %0d: expected %02h got %02h",
+                   $time, DEV_NAME, nib, want, got);
+      end
+    end
+    if (bad) begin
+      mr[MR50][3] = 1'b1;          // write CRC error status
+      alert_n_r   = 1'b0;
+      t_alert     = ck_cnt;
+      err_count++;
+    end
   endtask
 
   // =========================================================================
@@ -558,18 +845,42 @@ module ddr5_device
   endtask
 
   task automatic do_read(input decoded_t d);
-    int beat, off, col, row;
+    int beat, off, col, row, blk, loc;
     longint unsigned k;
+    bit  has_ecc;
+    logic [ECC_DATA_BITS-1:0] lane_w [N_LANES];
     check_cas(d.bank, d.bg, 1'b0);
     row = open_row[d.bank];
     if (d.col >= N_COL)
       prot($sformatf("RD column %0d exceeds C0~C%0d", d.col, COL_BITS-1));
-    // Pre-fetch the burst now; the DQ pins present it RL cycles later.
+
+    // On-die ECC runs on the whole code-word block before any of it reaches
+    // the pins. A block that was never written has no check bits, so it is
+    // served raw and unwritten columns stay X rather than being "corrected"
+    // into zeros.
+    blk     = d.col >> 4;
+    has_ecc = ecc_store.exists(ecc_key(d.bank, row, blk, 0));
+    if (has_ecc) begin
+      for (int lane = 0; lane < N_LANES; lane++) begin
+        loc = ecc_correct_lane(d.bank, row, blk, lane, lane_w[lane]);
+        if (loc >= 0 && loc < ECC_DATA_BITS) ecc_ce_count++;
+        else if (loc == -2)                  ecc_due_count++;
+      end
+    end
+
+    // Pre-fetch the burst now; the DQ pins present it RL cycles later. The
+    // correction is not written back to the array -- only ECS scrubs (4.35).
     for (beat = 0; beat < d.bl; beat++) begin
       off = burst_offset_rd(beat, d.cstart, d.bl);
-      col = {d.col[COL_BITS-1:4], off[3:0]};
-      k   = mem_key(d.bank, row, col);
-      rd_data[beat] = mem.exists(k) ? mem[k] : {DQ_BITS{1'bx}};
+      if (has_ecc) begin
+        for (int lane = 0; lane < N_LANES; lane++)
+          rd_data[beat][lane*LANE_W +: LANE_W] = lane_w[lane][off*LANE_W +: LANE_W];
+      end
+      else begin
+        col = {d.col[COL_BITS-1:4], off[3:0]};
+        k   = mem_key(d.bank, row, col);
+        rd_data[beat] = mem.exists(k) ? mem[k] : {DQ_BITS{1'bx}};
+      end
     end
     rd_pend.valid     = 1'b1;
     rd_pend.launch_ck = cur_ck + longint'(cfg_RL);
@@ -774,6 +1085,16 @@ module ddr5_device
                                               : DS_CS_TRAINING;
       end
 
+      MPC_MANUAL_ECS: begin
+        if (!mr[MR14][7])
+          prot("Manual ECS MPC issued with MR14 OP[7]=0 (manual ECS disabled)");
+        else begin
+          chk("tECSc", t_ecs, T.tECSc, "ECS -> ECS");
+          t_ecs = cur_ck;
+          ecs_step();
+        end
+      end
+
       MPC_EXIT_CS_TRAIN: dev_st = DS_INIT;
 
       default: ;   // TODO stage 4: PDA enumerate/select, Vref apply, DFE taps
@@ -814,6 +1135,9 @@ module ddr5_device
             $display("%0t [%s] initialisation complete", $time, DEV_NAME);
         end
       end
+
+      if (!alert_n_r && (ck_cnt - t_alert) >= longint'(ALERT_PW_CK))
+        alert_n_r = 1'b1;
 
       check_refi();
 
@@ -974,9 +1298,10 @@ module ddr5_device
       end
       if (wr_pend.valid && ck_cnt == wr_pend.launch_ck) begin
         wr_open     = 1'b1;
+        wr_seq      = wr_seq + 1;
         // Hold the window a little past the burst so a late DQS edge still
         // lands; the beat counter, not the window, terminates the capture.
-        wr_close_ck = ck_cnt + longint'(wr_pend.nbeats/2) + 2;
+        wr_close_ck = ck_cnt + longint'(wr_pend.nbeats/2) + 3;
       end
       if (wr_open && ck_cnt >= wr_close_ck) begin
         wr_open       = 1'b0;
@@ -1008,17 +1333,20 @@ module ddr5_device
   // Any DQS edges before the window (the write preamble, tWPRE) are ignored
   // by construction, because the window opens exactly at WL.
   // =========================================================================
-  bit wr_was_open;
-
   always @(posedge DQS_t or negedge DQS_t) begin
     int off, col;
     longint unsigned k;
     if (wr_open && RESET_n) begin
-      if (!wr_was_open) begin
-        wr_beat     = 0;
-        wr_was_open = 1'b1;
+      // Rearm on the window's sequence number rather than on having seen a
+      // DQS edge while the window was shut: DQS goes high-Z between bursts and
+      // a Z transition is not a reliable edge, so back-to-back bursts could
+      // otherwise inherit the previous burst's beat counter.
+      if (wr_seq_q != wr_seq) begin
+        wr_beat  = 0;
+        wr_seq_q = wr_seq;
       end
       if (wr_beat < wr_pend.nbeats) begin
+        wr_beats[wr_beat] = DQ;                   // kept for the CRC check
         if (DM_n === {(DQ_BITS/8){1'b1}}) begin   // DM_n low masks the beat
           off = burst_offset_wr(wr_beat, wr_pend.cstart, wr_pend.nbeats);
           col = {wr_pend.col_base[COL_BITS-1:4], off[3:0]};
@@ -1026,9 +1354,25 @@ module ddr5_device
           mem[k] = DQ;
         end
         wr_beat = wr_beat + 1;
+        // Gathering the whole block before recomputing the check bits is the
+        // read-modify-write a partial (BC8) burst needs, and is a no-op for a
+        // full one.
+        if (wr_beat == wr_pend.nbeats && !wr_crc_enabled())
+          ecc_update_block(wr_pend.bank, wr_pend.row,
+                           wr_pend.col_base >> 4);
+      end
+      // With write CRC on, the burst carries two extra UI holding one CRC-8
+      // per nibble.
+      else if (wr_crc_enabled() && wr_beat < wr_pend.nbeats + 2) begin
+        wr_crc_rx[wr_beat - wr_pend.nbeats] = DQ;
+        wr_beat = wr_beat + 1;
+        if (wr_beat == wr_pend.nbeats + 2) begin
+          check_write_crc();
+          ecc_update_block(wr_pend.bank, wr_pend.row,
+                           wr_pend.col_base >> 4);
+        end
       end
     end
-    else wr_was_open = 1'b0;
   end
 
   // =========================================================================

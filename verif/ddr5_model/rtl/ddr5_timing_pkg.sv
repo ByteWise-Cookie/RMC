@@ -68,6 +68,8 @@ package ddr5_timing_pkg;
     int  tINIT4;
     int  tINIT5;
     int  tXPR;
+    // --- ECS (Table 357) ---
+    int  tECSc;
     // --- mode register / misc ---
     int  tMRW;
     int  tMRR;
@@ -181,6 +183,9 @@ package ddr5_timing_pkg;
     t.tINIT4 = ceil_ck(2_000.0,     t.tCK_ns);   // 2 us
     t.tINIT5 = 3;                                // 3 nCK of NOP
     t.tXPR   = t.tXS;                            // tXPR min = tXS
+
+    // ECS operation time, Table 357: max(176 nCK, 110 ns).
+    t.tECSc  = max2(176, ceil_ck(110.0, t.tCK_ns));
 
     return t;
   endfunction
