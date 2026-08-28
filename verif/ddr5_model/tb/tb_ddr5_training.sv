@@ -72,8 +72,21 @@ module tb_ddr5_training;
     ca_cycle(1'b1, '0);
   endtask
 
+  // 2N framing (4.33): the second half of a two-cycle command is sampled two
+  // clocks after the first, with an idle clock between them.
+  task automatic act_2n(input int bg, input int ba, input int row);
+    ca_cycle(1'b0, enc_act1(bg, ba, row, BGW, BAW));
+    ca_cycle(1'b1, '0);
+    ca_cycle(1'b1, enc_act2(row, ROW_BITS));
+    ca_cycle(1'b1, '0);
+  endtask
+
   task automatic dram_init();
     idle(70);
+    // 2N is the power-on mode (Table 352); this bench frames 1N except
+    // where it is testing 2N framing itself.
+    mpc(MPC_SET_1N);
+    idle(8);
     mpc(8'b1000_0000);
     idle(8);
     mpc(MPC_DLL_RESET);
@@ -113,27 +126,45 @@ module tb_ddr5_training;
     // =====================================================================
     // A. MR2 bit map and 2N polarity: 2N is OP[2] and is active low
     // =====================================================================
-    // Table 30: OP[2] is active low -- 0B is 2N (the power-on default), 1B
-    // is 1N. OP[1] is write levelling and must not move.
-    chk_pass("MR2 OP[2] powers up in 2N mode", dut.cfg_2n_mode === 1'b1);
-    mpc(MPC_SET_1N);
-    idle(10);
-    chk_pass("MPC Set 1N clears 2N mode",
+    // Table 30: OP[2] is active low -- 0B is 2N, which is the power-on mode,
+    // 1B is 1N. OP[1] is write levelling and must not move. dram_init() has
+    // already moved this part to 1N.
+    chk_pass("MPC Set 1N leaves MR2 OP[2] high",
              dut.mr[2][2] === 1'b1 && dut.mr[2][1] === 1'b0 &&
              dut.cfg_2n_mode === 1'b0);
     mpc(MPC_SET_2N);
     idle(10);
-    chk_pass("MPC Set 2N restores 2N mode",
+    chk_pass("MPC Set 2N clears MR2 OP[2]",
              dut.mr[2][2] === 1'b0 && dut.cfg_2n_mode === 1'b1);
+
+    // 4.33: in 2N mode the second half of a two-cycle command arrives two
+    // clocks after the first. Framed that way the ACT lands intact.
+    act_2n(0, 0, 17'h1234);
+    idle(60);
+    chk_pass("2N mode captures a two-cycle command framed with its gap clock",
+             dut.open_row[0] == 17'h1234);
+    c1(enc_pre_pb(0, 0, BGW, BAW));
+    idle(60);
+
+    // The host never asserts CS_n twice in a row in 2N mode, so a CS_n on the
+    // gap clock is a framing error.
+    base = dut.error_count();
+    ca_cycle(1'b0, enc_act1(0, 0, 17'h1235, BGW, BAW));
+    ca_cycle(1'b0, '0);                       // CS_n on the gap clock
+    ca_cycle(1'b1, enc_act2(17'h1235, ROW_BITS));
+    idle(60);
+    chk_pass("CS_n on the 2N gap clock is reported",
+             dut.error_count() > base);
+    c1(enc_pre_ab());
+    idle(60);
+
     // OP[2] is register type R: an MRW to MR2 must not disturb it.
-    mrw(8'd2, 8'b0000_0100);
-    idle(10);
-    chk_pass("MRW to MR2 leaves the read-only 2N bit alone",
-             dut.cfg_2n_mode === 1'b1);
-    mrw(8'd2, 8'b0000_0000);
-    idle(10);
     mpc(MPC_SET_1N);
     idle(10);
+    mrw(8'd2, 8'b0000_0000);                  // would read as 2N if it stuck
+    idle(10);
+    chk_pass("MRW to MR2 leaves the read-only 2N bit alone",
+             dut.cfg_2n_mode === 1'b0);
 
     // =====================================================================
     // B. CA Training Mode: DQ carries XOR of the CA bus (Table 313)

@@ -153,6 +153,9 @@ module tb_ddr5_ecc;
 
   task automatic dram_init();
     idle(70);
+    // 2N is the power-on mode (Table 352); this bench frames 1N.
+    mpc(MPC_SET_1N);
+    idle(8);
     mpc(8'b1000_0000);
     idle(8);
     mpc(MPC_DLL_RESET);

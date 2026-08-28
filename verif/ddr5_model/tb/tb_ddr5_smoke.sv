@@ -206,6 +206,9 @@ module tb_ddr5_smoke;
   //   MR13 (tDLLK/tCCD_L) -> DLL RESET -> ZQCal Start -> ZQCal Latch
   task automatic dram_init();
     ca_idle(70);                       // clear the init / tXPR window
+    // 2N is the power-on mode (Table 352); this bench frames 1N.
+    cmd_mpc(MPC_SET_1N);
+    ca_idle(8);
     cmd_mpc(8'b1000_0000);             // configure tDLLK / tCCD_L into MR13
     ca_idle(8);
     cmd_mpc(MPC_DLL_RESET);

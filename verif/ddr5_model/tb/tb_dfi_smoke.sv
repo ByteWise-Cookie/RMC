@@ -249,6 +249,10 @@ module tb_dfi_smoke #(
     // ---- 0. DRAM initialisation (JESD79-5 3.3.1 step 7 ordering) ----
     $display("--- DRAM init: MR13 -> DLL RESET -> ZQCal Start/Latch ---");
     idle_tck(70);
+    // The part powers up in 2N mode (Table 352) and the PHY frames its
+    // two-cycle commands back to back, so move it to 1N first.
+    drive_cmd1(enc_mpc(MPC_SET_1N));
+    idle_tck(8);
     drive_cmd1(enc_mpc(8'b1000_0000));      // tDLLK / tCCD_L into MR13
     idle_tck(8);
     drive_cmd1(enc_mpc(MPC_DLL_RESET));

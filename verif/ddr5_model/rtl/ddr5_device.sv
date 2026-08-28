@@ -306,6 +306,7 @@ module ddr5_device
   endfunction
 
   bit                    wait2;          // second cycle of a 2-cycle command
+  longint unsigned       c2_due_ck;      // the cycle that second half lands on
   ddr5_cmd_e             c1_cmd;
   logic [CA_BITS-1:0]    c1_ca;
   longint unsigned       c1_ck;
@@ -363,6 +364,7 @@ module ddr5_device
     ck_cnt   = 0;
     dev_st   = DS_RESET;
     wait2    = 1'b0;
+    c2_due_ck = 0;
     err_count = 0;
     cmd_count = 0;
     rd_driving = 1'b0;  rd_pre_active = 1'b0;  rd_pre_ck = NEVER;
@@ -1503,6 +1505,13 @@ module ddr5_device
       if (dev_st == DS_CA_TRAINING) begin
         // nothing further this cycle
       end
+      else if (wait2 && ck_cnt != c2_due_ck) begin
+        // ---- 2N mode: the clock between the two halves carries nothing ----
+        // 4.33 says the host never sends two consecutive chip selects in 2N
+        // mode outside of a CATM exit, so a CS_n here is a framing error.
+        if (!CS_n)
+          prot("CS_n asserted on the idle clock between the two halves of a 2-cycle command in 2N mode (4.33)");
+      end
       else if (wait2) begin
         cur_ck = c1_ck;      // spacing is measured from the first CA cycle
         // ---- second cycle of a 2-cycle command ----
@@ -1600,10 +1609,14 @@ module ddr5_device
         else begin
         check_exit_windows(c);
         if (is_two_cycle(c)) begin
-          c1_cmd = c;
-          c1_ca  = CA;
-          c1_ck  = ck_cnt;
-          wait2  = 1'b1;
+          // 4.33: both modes sample the first half on the clock CS_n is
+          // active. 1N takes the second half on the next clock, 2N two clocks
+          // later. One-cycle commands are identical in both modes.
+          c1_cmd    = c;
+          c1_ca     = CA;
+          c1_ck     = ck_cnt;
+          c2_due_ck = ck_cnt + (cfg_2n_mode ? 2 : 1);
+          wait2     = 1'b1;
         end
         else begin
           d = d_clear();

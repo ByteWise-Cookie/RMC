@@ -94,6 +94,10 @@ module tb_ddr5_refresh;
 
   task automatic dram_init();
     idle(70);
+    // The part powers up in 2N mode (Table 352). Every bench here frames
+    // its two-cycle commands back to back, so move it to 1N first.
+    mpc(MPC_SET_1N);
+    idle(8);
     mpc(8'b1000_0000);        // MR13 tDLLK / tCCD_L
     idle(8);
     mpc(MPC_DLL_RESET);
