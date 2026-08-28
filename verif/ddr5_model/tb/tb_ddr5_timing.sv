@@ -90,6 +90,11 @@ module tb_ddr5_timing;
   task automatic rd(input int bg, input int ba, input int col, input bit ap);
     c2(enc_cas1(1'b1, bg, ba, 1'b1, BGW, BAW), enc_cas2(1'b1, col, ap));
   endtask
+  // CA5 = BL*: H asks for the default BL16, L for whatever MR0 names.
+  task automatic rd_bl(input int bg, input int ba, input int col,
+                       input bit ap, input bit bl16);
+    c2(enc_cas1(1'b1, bg, ba, bl16, BGW, BAW), enc_cas2(1'b1, col, ap));
+  endtask
   // A write drives its own data. The burst runs inline rather than in a
   // parallel process so that placement is a matter of counting CA slots and
   // nothing else: the command is sampled on the posedge after its CA cycle,
@@ -173,6 +178,11 @@ module tb_ddr5_timing;
       fails++;
     end
     base = dut.error_count();
+  endtask
+
+  task automatic chk_pass(input string what, input bit ok);
+    if (ok) $display("PASS: %s", what);
+    else begin $display("FAIL: %s", what); fails++; end
   endtask
 
   task automatic expect_clean(input string what);
@@ -442,6 +452,42 @@ module tb_ddr5_timing;
     act(0, 0, 17'h172); gap2(T.tRCD); wr(0, 0, 0, 1'b1);
     gapw(T.WL + T.BL/2 + T.tWR + T.tRP); act(0, 0, 17'h173);
     expect_clean("WRA reopened exactly at tWR + tRP");
+
+    // =====================================================================
+    // Burst length comes from MR0 (Table 26); CA5 only has a say in the two
+    // on-the-fly modes (Table 241 NOTE 15).
+    // =====================================================================
+    quiesce();
+    act(0, 0, 17'h180); gap2(T.tRCD);
+    rd_bl(0, 0, 0, 1'b0, 1'b0);              // CA5 = L, MR0 still fixed BL16
+    idle(2);
+    chk_pass("fixed BL16 ignores CA5 = L", dut.rd_pend.nbeats == 16);
+    expect_clean("fixed BL16 read is otherwise legal");
+
+    quiesce();
+    mrw(8'd0, {1'b0, rl_to_mr0(T.RL), BL_BC8_OTF});
+    act(0, 0, 17'h181); gap2(T.tRCD);
+    rd_bl(0, 0, 0, 1'b0, 1'b0);              // CA5 = L in BC8 OTF: BC8
+    idle(2);
+    chk_pass("BC8 OTF with CA5 = L runs 8 beats", dut.rd_pend.nbeats == 8);
+    quiesce();
+    act(0, 0, 17'h182); gap2(T.tRCD);
+    rd_bl(0, 0, 0, 1'b0, 1'b1);              // CA5 = H: default BL16
+    idle(2);
+    chk_pass("BC8 OTF with CA5 = H runs 16 beats", dut.rd_pend.nbeats == 16);
+    expect_clean("BC8 OTF reads are otherwise legal");
+
+    // BL32 is x4 only and is not modelled; the MRW that selects it says so.
+    quiesce();
+    mrw(8'd0, {1'b0, rl_to_mr0(T.RL), BL_BL32});
+    expect_errors("MR0 programmed for BL32 on a x16 device", 1);
+    quiesce();
+    act(0, 0, 17'h183); gap2(T.tRCD);
+    rd_bl(0, 0, 0, 1'b0, 1'b0);
+    idle(2);
+    chk_pass("an unsupported BL32 falls back to 16 beats",
+             dut.rd_pend.nbeats == 16);
+    mrw(8'd0, {1'b0, rl_to_mr0(T.RL), BL_BL16});
 
     $display("=== tb_ddr5_timing: %0d failures ===", fails);
     if (fails == 0) $display("=== TIMING TEST PASSED ===");

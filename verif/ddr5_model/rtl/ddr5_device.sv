@@ -104,6 +104,7 @@ module ddr5_device
   // Live views of the MR bits the core actually consumes
   int  cfg_RL, cfg_WL, cfg_BL;
   bit  cfg_bl_otf;            // MR0 OP[1:0] selects an on-the-fly mode
+  bit  bl32_warned;           // the unsupported-BL32 report is made once
   bit  cfg_2n_mode;
   bit  cfg_fgr_mode;          // MR4 OP[4]: 0 = tRFC1, 1 = tRFC2
   // Refresh-management thresholds (4.41). Declared here, ahead of
@@ -116,11 +117,13 @@ module ddr5_device
   function automatic void refresh_mr_views();
     cfg_RL       = mr0_to_rl(mr[MR0][6:2]);
     cfg_WL       = cfg_RL - 2;                       // Table 26 NOTE 2
+    // MR0 OP[1:0], Table 26. cfg_BL holds the length CA5 = L selects; for the
+    // two fixed modes that is the only length the device ever runs.
     case (mr[MR0][1:0])
-      BL_BL16:     cfg_BL = 16;
-      BL_BC8_OTF:  cfg_BL = 8;                       // OTF resolved per-command
-      BL_BL32:     cfg_BL = 32;
-      default:     cfg_BL = 16;
+      BL_BL16:     begin cfg_BL = 16; cfg_bl_otf = 1'b0; end
+      BL_BC8_OTF:  begin cfg_BL =  8; cfg_bl_otf = 1'b1; end
+      BL_BL32:     begin cfg_BL = 32; cfg_bl_otf = 1'b0; end
+      default:     begin cfg_BL = 32; cfg_bl_otf = 1'b1; end  // BL32 OTF
     endcase
     // MR2 OP[2] is 2N mode; OP[1] is write-levelling training. An earlier
     // revision of this model had them swapped. Table 30 gives OP[2] active
@@ -380,6 +383,7 @@ module ddr5_device
     t_act_any = NEVER; t_pre_any = NEVER; t_rd_any = NEVER; t_wr_any = NEVER;
     t_wr_dend = NEVER; t_rd_dend = NEVER; t_ref_ab = NEVER;
     t_mrw = NEVER; t_mrr = NEVER;
+    bl32_warned      = 1'b0;
     sr_extra_ref_due = 1'b0;
     for (i = 0; i < N_BA; i++) sr_refsb_ba[i] = 1'b0;
     // MR58 / MR59 are read only and describe this part's refresh-management
@@ -1001,6 +1005,20 @@ module ddr5_device
     for (int i = 0; i < N_BG; i++) raa_decrement(bank_of(i, ba), amount);
   endtask
 
+  // Per-command burst length. Table 241 NOTE 15: CA5 = H runs the default
+  // BL16; CA5 = L runs the alternate mode MR0[1:0] names, and in the two
+  // fixed modes CA5 has no say at all. The model had been reading CA5
+  // unconditionally, so a device programmed for fixed BL16 still produced
+  // BC8 bursts.
+  function automatic int resolve_bl(input bit ca5);
+    int bl;
+    bl = cfg_bl_otf ? (ca5 ? 16 : cfg_BL) : cfg_BL;
+    // BL32 is reported once by the MRW that selects it; fall back to BL16 so
+    // the rest of the model stays on ground it can represent.
+    if (bl == 32) bl = 16;
+    return bl;
+  endfunction
+
   function automatic bit cfg_rfm_required();
     return mr[MR58][0];
   endfunction
@@ -1263,6 +1281,16 @@ module ddr5_device
       mr[MR14][6] = 1'b0;
     end
     refresh_mr_views();
+    // 4.2.1 defines both BL32 modes for x4 devices only, and neither the
+    // 32-beat datapath nor Tables 244/245 are modelled here. Say so at the
+    // MRW rather than quietly running BL16 bursts afterwards.
+    if (cfg_BL == 32 && !bl32_warned) begin
+      bl32_warned = 1'b1;
+      if (DQ_BITS != 4)
+        prot("MR0 selects a BL32 mode, which 4.2.1 defines for x4 devices only");
+      else
+        prot("MR0 selects BL32, which this model does not implement; bursts run as BL16");
+    end
     t_mrw = cur_ck;
     if (VERBOSE) $display("%0t [%s] MRW MR%0d <= 0x%02h", $time, DEV_NAME,
                           int'(d.mra), d.op);
@@ -1493,7 +1521,7 @@ module ddr5_device
               d.col  = int'({CA[8:1], 3'b000});
               d.cstart = 4'b0000;
               d.ap   = (CA[10] == 1'b0);          // CA10 = AP (L = auto-pre)
-              d.bl   = (c1_ca[5] == 1'b0) ? 8 : 16;  // CA5 BL* on cycle 1
+              d.bl   = resolve_bl(c1_ca[5]);         // CA5 BL* on cycle 1
               d.cmd  = d.ap ? CMD_WRA : CMD_WR;
               do_write(d);
             end
@@ -1505,7 +1533,7 @@ module ddr5_device
               d.col    = int'({CA[8:0], 2'b00});
               d.cstart = {CA[1], CA[0], 2'b00};   // {C3,C2,x,x}
               d.ap     = (CA[10] == 1'b0);
-              d.bl     = (c1_ca[5] == 1'b0) ? 8 : 16;
+              d.bl     = resolve_bl(c1_ca[5]);
               d.cmd    = d.ap ? CMD_RDA : CMD_RD;
               do_read(d);
             end
