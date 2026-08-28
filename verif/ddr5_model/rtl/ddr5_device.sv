@@ -103,8 +103,15 @@ module ddr5_device
 
   // Live views of the MR bits the core actually consumes
   int  cfg_RL, cfg_WL, cfg_BL;
+  bit  cfg_bl_otf;            // MR0 OP[1:0] selects an on-the-fly mode
   bit  cfg_2n_mode;
   bit  cfg_fgr_mode;          // MR4 OP[4]: 0 = tRFC1, 1 = tRFC2
+  // Refresh-management thresholds (4.41). Declared here, ahead of
+  // refresh_mr_views(), because a strict compiler rejects a reference to a
+  // module-scope variable that is declared further down the file.
+  int  cfg_raaimt;
+  int  cfg_raammt;
+  int  cfg_raadec;
 
   function automatic void refresh_mr_views();
     cfg_RL       = mr0_to_rl(mr[MR0][6:2]);
@@ -116,8 +123,9 @@ module ddr5_device
       default:     cfg_BL = 16;
     endcase
     // MR2 OP[2] is 2N mode; OP[1] is write-levelling training. An earlier
-    // revision of this model had them swapped.
-    cfg_2n_mode  = mr[MR2][2];
+    // revision of this model had them swapped. Table 30 gives OP[2] active
+    // low: 0B is 2N mode and is the power-on default, 1B is 1N.
+    cfg_2n_mode  = ~mr[MR2][2];
     cfg_fgr_mode = mr[MR4][4];
     // RAAIMT and RAAMMT both halve/double with the refresh mode, so they have
     // to be re-derived whenever MR4 OP[4] moves.
@@ -161,9 +169,6 @@ module ddr5_device
 
   // ---- refresh management (JESD79-5 4.41) ----
   int              raa [N_BANKS];      // rolling accumulated ACT, per bank
-  int              cfg_raaimt;
-  int              cfg_raammt;
-  int              cfg_raadec;
   bit              refi_flagged;       // tREFI already reported this interval
 
   // ---- initialisation ----
@@ -1142,8 +1147,7 @@ module ddr5_device
   endtask
 
   task automatic do_refresh(input decoded_t d, input ddr5_cmd_e which);
-    int i, b, trfc;
-    trfc = cfg_fgr_mode ? T.tRFC2 : T.tRFC1;
+    int i, b;
     case (which)
       CMD_REFab: begin
         check_ref_all();
@@ -1194,12 +1198,17 @@ module ddr5_device
   endtask
 
   task automatic do_mrw(input decoded_t d);
+    bit mr2_op2_q;
+    mr2_op2_q = mr[MR2][2];
     chk("tMRW", t_mrw, T.tMRW, "MRW->MRW");
     chk("tMRD", t_mrr, T.tMRD, "MRR->MRW");
     // 4.16: with a PDA select in force, only the device holding that
     // enumerate ID takes the write. ID 15 addresses everything.
     if (!pda_selected()) return;
     mr[int'(d.mra)] = d.op;
+    // MR2 OP[2] is register type R (Table 30): the 2N/1N selection is owned by
+    // MPC Set 2N / Set 1N, so an MRW to MR2 leaves that bit as it was.
+    if (int'(d.mra) == MR2) mr[MR2][2] = mr2_op2_q;
     // MR14 OP[6] is write-only: it resets the ECS counters and does not stick.
     if (int'(d.mra) == MR14 && d.op[6]) begin
       ecs_reset_counters();
@@ -1283,8 +1292,8 @@ module ddr5_device
     if (f != MPCF_EXACT) return;
 
     case (d.op)
-      MPC_SET_2N:      mr[MR2][2] = 1'b1;
-      MPC_SET_1N:      mr[MR2][2] = 1'b0;
+      MPC_SET_2N:      mr[MR2][2] = 1'b0;   // Table 30: 0B = 2N
+      MPC_SET_1N:      mr[MR2][2] = 1'b1;   // Table 30: 1B = 1N
 
       MPC_DLL_RESET: begin
         if (dev_st == DS_INIT && !init_mr13)

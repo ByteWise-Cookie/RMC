@@ -111,12 +111,27 @@ module tb_ddr5_training;
     mrw(8'd0, {1'b0, rl_to_mr0(RL_TGT), BL_BL16});
 
     // =====================================================================
-    // A. MR2 bit map: 2N mode is OP[2], not OP[1]
+    // A. MR2 bit map and 2N polarity: 2N is OP[2] and is active low
     // =====================================================================
+    // Table 30: OP[2] is active low -- 0B is 2N (the power-on default), 1B
+    // is 1N. OP[1] is write levelling and must not move.
+    chk_pass("MR2 OP[2] powers up in 2N mode", dut.cfg_2n_mode === 1'b1);
+    mpc(MPC_SET_1N);
+    idle(10);
+    chk_pass("MPC Set 1N clears 2N mode",
+             dut.mr[2][2] === 1'b1 && dut.mr[2][1] === 1'b0 &&
+             dut.cfg_2n_mode === 1'b0);
     mpc(MPC_SET_2N);
     idle(10);
-    chk_pass("MPC Set 2N sets MR2 OP[2]",
-             dut.mr[2][2] === 1'b1 && dut.mr[2][1] === 1'b0);
+    chk_pass("MPC Set 2N restores 2N mode",
+             dut.mr[2][2] === 1'b0 && dut.cfg_2n_mode === 1'b1);
+    // OP[2] is register type R: an MRW to MR2 must not disturb it.
+    mrw(8'd2, 8'b0000_0100);
+    idle(10);
+    chk_pass("MRW to MR2 leaves the read-only 2N bit alone",
+             dut.cfg_2n_mode === 1'b1);
+    mrw(8'd2, 8'b0000_0000);
+    idle(10);
     mpc(MPC_SET_1N);
     idle(10);
 
