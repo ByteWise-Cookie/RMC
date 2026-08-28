@@ -35,7 +35,8 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 | `tb/tb_ddr5_refresh.sv` | Stage 2: init ordering, RAA/RFM, tREFI, power states, ZQ windows |
 | `tb/tb_ecc.sv` | Unit checks for the SEC code and the CRC, no DRAM involved |
 | `tb/tb_ddr5_ecc.sv` | Stage 3: silent correction, ECS scrub, write CRC and ALERT_n |
-| `tb/tb_ddr5_training.sv` | Stage 4: CATM, CSTM, write levelling, read patterns, PDA, Vref, tWPRE |
+| `tb/tb_ddr5_training.sv` | Stage 4: CATM, CSTM, write levelling, read patterns, PDA, Vref, tWPRE, 2N framing |
+| `tb/tb_ddr5_timing.sv` | The core timing matrix, each parameter checked on its boundary and one clock inside it |
 | `sim/run.sh` | Verilator-in-podman runner |
 
 ## Running
@@ -49,9 +50,10 @@ Every `TODO stage N` comment in the source marks the hook a later stage attaches
 ./sim/run.sh tb_ecc                 # SEC / CRC unit checks
 ./sim/run.sh tb_ddr5_ecc            # on-die ECC, ECS, write CRC
 ./sim/run.sh tb_ddr5_training       # training modes, PDA, Vref, preamble
+./sim/run.sh tb_ddr5_timing         # the core timing matrix, both sides of every boundary
 ```
 
-All eight configurations pass with zero unexpected DRAM protocol or timing
+All nine configurations pass with zero unexpected DRAM protocol or timing
 errors and no Verilator warnings.
 
 ## Initialisation
@@ -91,6 +93,14 @@ scheduler actually breaks, and the model reports it as a protocol error.
 `tREFI` is policed separately: the gap between two REFab may stretch to 5 x tREFI
 in normal mode and 9 x tREFI in FGR (4.13.3). Beyond that the model reports once
 per missed interval rather than every cycle.
+
+Self refresh does not accumulate against that budget. The DRAM refreshes itself
+for the whole of it, so the interval restarts at the exit rather than carrying
+the pre-entry timestamp forward — without that, any stay longer than 5 x tREFI
+produced a guaranteed false violation on the first command after the exit. 4.13.7
+also owes one extra refresh after the exit, a single REFab or one REFsb per BA,
+and forbids re-entering self refresh before it has been issued; the model tracks
+that debt and reports a re-entry that skips it.
 
 ## On-die ECC, ECS and CRC
 
@@ -202,6 +212,19 @@ ddr5_device #(
 `datapath_busy_timing.md`, kept so waveforms stay readable and the
 `RMC_Handoff §18` worked example still cross-checks.
 
+**tRFC at 24 Gb and 32 Gb is not a number this revision has.** Table 282 prints
+`TBD` in both columns; only the 8 Gb and 16 Gb entries are populated. The model
+falls back to the 16 Gb figures (295 / 160 / 130 ns) for both, which is
+optimistic: a real 32 Gb part takes longer to refresh, so the model accepts
+post-refresh commands a device would still be busy for, and tXS / tXPR inherit
+the same optimism. Fix it by moving to a revision that pins the columns, or by
+overriding `rfc_ns()` with the numbers from the datasheet of the part being
+modelled.
+
+The part powers up in **2N mode** (Table 352), so a controller that frames its
+two-cycle commands back to back has to issue `MPC Set 1N` before the first of
+them. Every bench here does that during initialisation.
+
 ## How timing is checked
 
 Every check is an integer compare on a free-running CK counter. JEDEC states many
@@ -212,6 +235,14 @@ scheduler's CSRs are loaded with.
 
 Spacing for a two-cycle command is measured from its **first** CA cycle, per
 JEDEC, not from the cycle where the model finally has all the operands.
+
+`tb_ddr5_timing` walks the matrix from both sides: each parameter gets a command
+placed exactly on its boundary, which must be clean, and one placed a single
+clock early, which must be reported. The positive half is the half that catches
+a checker reading the wrong timestamp. Two parameters cannot be tested that way
+in the shipped bins and are documented in the bench instead: tRC, because
+`tRAS + tRP` equals it exactly so tRP always fires first, and tPPD in a bin
+where it equals the minimum command framing.
 
 Violations print and increment a counter; they do not stop the simulation. A
 testbench decides what is fatal:
@@ -225,6 +256,34 @@ tCCD_S/L, tCCD_L_WR, tWTR_S/L, tPPD, tRTW, tRFC1/2, tRFCsb, tMRW/tMRR/tMRD, tXP,
 plus CAS-to-closed-bank, ACT-to-open-bank, row/column range, RFU encodings, and
 the Table 241 NOTE 11 rule that a two-cycle command with no ODT control is
 abandoned if CS_n is low again on its second cycle.
+
+tWR is tracked per bank, not across the bus: recovery belongs to the bank that
+was written, and a precharge looks only at its own bank's last burst. The
+internal precharge an RDA or WRA schedules is held off until tRAS has expired as
+well as tRTP or tWR — the RAS lockout of 4.3, which is why auto-precharge "may
+be issued with any read".
+
+## Bursts and masking
+
+Burst length comes from MR0 OP[1:0] (Table 26), and CA5 only has a say in the
+two on-the-fly modes: NOTE 15 makes CA5 high the default BL16 and CA5 low the
+alternate mode MR0 names, so a device programmed for fixed BL16 runs BL16 no
+matter what CA5 does. Both BL32 modes are x4 only (4.2.1) and are not modelled;
+the MRW that selects one says so and bursts fall back to BL16.
+
+Burst **order** was checked term by term against Tables 242 and 243. Read order
+for BL16 is `(group ^ {C3,C2})`, which reproduces all four rows of the table
+exactly, and BC8 is `{C3}` selecting the half and `(group ^ C2)` ordering within
+it. Writes are always sequential from the start of the block, with C3 selecting
+the half for BC8. The XOR is the table, not an approximation of it.
+
+`DM_n` is one pin per byte group (4.8.1) and masks only its own byte: a beat is
+merged into the array a byte at a time, not taken or dropped whole. Masking is
+gated on the MR5 OP[5] DM enable — with DM off the DRAM does not expect a valid
+level on the pin, so it is ignored rather than read as an unmasked beat. The
+`WR_partial` rules that go with it are checked: a masked write needs CA11 low, a
+write with CA11 high must not assert `DM_n`, and CA11 must stay high while DM is
+disabled.
 
 ## What this is not
 
