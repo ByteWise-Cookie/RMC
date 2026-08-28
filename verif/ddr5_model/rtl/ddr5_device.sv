@@ -171,6 +171,10 @@ module ddr5_device
   int              raa [N_BANKS];      // rolling accumulated ACT, per bank
   bit              refi_flagged;       // tREFI already reported this interval
 
+  // ---- extra refresh owed after self-refresh exit (4.13.7) ----
+  bit              sr_extra_ref_due;   // the post-exit REFab / n x REFsb
+  bit              sr_refsb_ba [N_BA]; // which BA have taken their REFsb
+
   // ---- initialisation ----
   longint unsigned t_reset_exit;       // ck_cnt when RESET_n went high
   longint unsigned t_cfg_ok;           // first cycle a config command is legal
@@ -375,6 +379,8 @@ module ddr5_device
     t_act_any = NEVER; t_pre_any = NEVER; t_rd_any = NEVER; t_wr_any = NEVER;
     t_wr_dend = NEVER; t_rd_dend = NEVER; t_ref_ab = NEVER;
     t_mrw = NEVER; t_mrr = NEVER;
+    sr_extra_ref_due = 1'b0;
+    for (i = 0; i < N_BA; i++) sr_refsb_ba[i] = 1'b0;
     // MR58 / MR59 are read only and describe this part's refresh-management
     // personality. Publish them so an MRR returns what the parameters say.
     mr[MR58] = {RAAMMT_CODE, RAAIMT_CODE, RFM_REQUIRED};
@@ -1000,6 +1006,23 @@ module ddr5_device
     return (cfg_fgr_mode ? 9 : 5) * (cfg_fgr_mode ? T.tREFI/2 : T.tREFI);
   endfunction
 
+  // The extra refresh owed after a self-refresh exit is one REFab, or one
+  // REFsb to every bank of a bank group (4.13.7 / 4.9). Track the BA values
+  // that have been covered and retire the debt once they all have.
+  task automatic sr_extra_ref_clear_ab();
+    sr_extra_ref_due = 1'b0;
+    for (int i = 0; i < N_BA; i++) sr_refsb_ba[i] = 1'b0;
+  endtask
+
+  task automatic sr_extra_ref_note_sb(input int ba);
+    bit all_seen;
+    if (!sr_extra_ref_due) return;
+    sr_refsb_ba[ba] = 1'b1;
+    all_seen = 1'b1;
+    for (int i = 0; i < N_BA; i++) if (!sr_refsb_ba[i]) all_seen = 1'b0;
+    if (all_seen) sr_extra_ref_clear_ab();
+  endtask
+
   task automatic check_refi();
     if (!CHECK) return;
     if (dev_st != DS_NORMAL) return;      // the clock may legitimately be idle
@@ -1154,6 +1177,7 @@ module ddr5_device
         raa_decrement_all(cfg_raadec);
         t_ref_ab     = cur_ck;
         refi_flagged = 1'b0;
+        sr_extra_ref_clear_ab();
       end
 
       CMD_RFMab: begin
@@ -1178,6 +1202,7 @@ module ddr5_device
           t_ref_sb[b] = cur_ck;
         end
         raa_decrement_sb(d.ba, cfg_raadec);
+        sr_extra_ref_note_sb(d.ba);
       end
 
       CMD_RFMsb: begin
@@ -1491,6 +1516,14 @@ module ddr5_device
           chk("tCKSRE", t_sre, T.tCKSRE, "SRE -> self-refresh exit");
           t_sr_exit = ck_cnt;
           dev_st    = DS_NORMAL;
+          // The DRAM refreshed itself for the whole of self refresh, so the
+          // controller's tREFI accounting restarts at the exit rather than
+          // carrying the pre-entry timestamp forward (4.13.7). One extra
+          // refresh is owed on top of the normal schedule.
+          t_ref_ab         = ck_cnt;
+          refi_flagged     = 1'b0;
+          sr_extra_ref_due = 1'b1;
+          for (int i = 0; i < N_BA; i++) sr_refsb_ba[i] = 1'b0;
           if (VERBOSE)
             $display("%0t [%s] self-refresh exit", $time, DEV_NAME);
         end
@@ -1527,6 +1560,8 @@ module ddr5_device
                   prot($sformatf("SRE with bank %0d not precharged", i));
               chk("tRFC1", t_ref_ab, cfg_fgr_mode ? T.tRFC2 : T.tRFC1,
                   "REFab -> SRE");
+              if (sr_extra_ref_due)
+                prot("SRE re-entry before the REFab (or one REFsb per BA) owed since the last self-refresh exit (4.13.7)");
               t_sre  = cur_ck;
               dev_st = DS_SELF_REFRESH;
             end

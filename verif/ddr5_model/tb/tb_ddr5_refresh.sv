@@ -269,6 +269,40 @@ module tb_ddr5_refresh;
     idle(46000);                   // now past 5 x tREFI (9360 nCK each)
     expect_errors("REFab interval stretched past 5 x tREFI", 1);
 
+    // =====================================================================
+    // H. Self refresh restarts the tREFI window and owes one extra refresh
+    //    (4.13.7). Time spent self refreshing is the DRAM's own business, so
+    //    a long stay must not read back as a missed controller refresh.
+    // =====================================================================
+    c1(enc_pre_ab());
+    idle(50);
+    c1(enc_ref_ab());
+    idle(760);
+    c1(enc_sre());
+    idle(50000);                   // longer than the whole 5 x tREFI window
+    base = dut.error_count();
+    c1(enc_nop());                 // exit
+    idle(800);                     // clear tXS
+    expect_clean("no false tREFI after a long self refresh");
+
+    // The extra refresh is still owed, so an immediate re-entry is illegal.
+    base = dut.error_count();
+    c1(enc_sre());
+    idle(40);
+    expect_errors("SRE re-entry before the owed extra refresh", 1);
+    c1(enc_nop());                 // exit again
+    idle(800);
+
+    // Pay the debt with a REFab; the next entry is clean.
+    c1(enc_ref_ab());
+    idle(760);
+    base = dut.error_count();
+    c1(enc_sre());
+    idle(40);
+    c1(enc_nop());
+    idle(800);
+    expect_clean("SRE re-entry after the extra REFab");
+
     $display("=== tb_ddr5_refresh: %0d failures ===", fails);
     if (fails == 0) $display("=== REFRESH/POWER TEST PASSED ===");
     else            $display("=== REFRESH/POWER TEST FAILED ===");
