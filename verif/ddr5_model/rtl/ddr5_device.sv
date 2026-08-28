@@ -156,6 +156,7 @@ module ddr5_device
 
   longint unsigned t_act_any, t_pre_any, t_rd_any, t_wr_any;
   longint unsigned t_wr_dend;           // end of the last write data burst
+  longint unsigned t_wr_dend_b [N_BANKS]; // ... and the same, per bank
   longint unsigned t_rd_dend;           // end of the last read data burst
   longint unsigned t_ref_ab;            // last REFab / RFMab
   longint unsigned t_mrw, t_mrr;
@@ -371,7 +372,7 @@ module ddr5_device
       bank_st[i]  = BS_IDLE;
       open_row[i] = -1;
       t_act[i] = NEVER; t_pre[i] = NEVER; t_rd[i] = NEVER;
-      t_wr[i]  = NEVER; t_ref_sb[i] = NEVER;
+      t_wr[i]  = NEVER; t_ref_sb[i] = NEVER; t_wr_dend_b[i] = NEVER;
     end
     for (i = 0; i < N_BG; i++) begin
       t_act_bg[i] = NEVER; t_rd_bg[i] = NEVER; t_wr_bg[i] = NEVER;
@@ -523,13 +524,27 @@ module ddr5_device
                      is_wr ? "WR" : "RD", bank, bank_st[bank].name()));
   endtask
 
+  // RAS lockout (4.3): the internal precharge an RDA/WRA schedules is held
+  // off until the array restore has finished, so tRAS is met by construction
+  // and auto-precharge "may be issued with any read". Returns whichever of
+  // the command's own delay and the tRAS boundary lands later.
+  function automatic longint unsigned ap_pre_ck(input int bank,
+                                                input longint unsigned earliest);
+    longint unsigned ras_done;
+    if (t_act[bank] == NEVER) return earliest;
+    ras_done = t_act[bank] + longint'(T.tRAS);
+    return (ras_done > earliest) ? ras_done : earliest;
+  endfunction
+
   task automatic check_pre(input int bank);
     chk("tRAS", t_act[bank], T.tRAS, $sformatf("ACT->PRE bank %0d", bank));
     chk("tRTP", t_rd[bank],  T.tRTP, $sformatf("RD->PRE bank %0d", bank));
     chk("tPPD", t_pre_any,   T.tPPD, "PRE->PRE");
-    // tWR runs from the end of the write data burst, not from the WR command.
-    if (t_wr[bank] != NEVER && t_wr_dend != NEVER && t_wr_dend >= t_wr[bank])
-      chk("tWR", t_wr_dend, T.tWR, $sformatf("write recovery bank %0d", bank));
+    // tWR runs from the end of this bank's own write data burst, not from the
+    // WR command and not from whichever bank was written last: a write to a
+    // different bank must not gate this one's precharge.
+    chk("tWR", t_wr_dend_b[bank], T.tWR,
+        $sformatf("write recovery bank %0d", bank));
   endtask
 
   task automatic check_ref_all();
@@ -1109,9 +1124,10 @@ module ddr5_device
     t_rd_any      = cur_ck;
     t_rd_dend     = cur_ck + longint'(cfg_RL) + longint'(d.bl/2);
     if (d.ap) begin
-      // RDA: internal precharge starts tRTP after the read.
+      // RDA: internal precharge starts tRTP after the read, or when tRAS
+      // expires, whichever is later.
       bank_st[d.bank] = BS_PRECHARGING;
-      t_pre[d.bank]   = cur_ck + longint'(T.tRTP);
+      t_pre[d.bank]   = ap_pre_ck(d.bank, cur_ck + longint'(T.tRTP));
       t_pre_any       = t_pre[d.bank];
     end
   endtask
@@ -1130,10 +1146,14 @@ module ddr5_device
     t_wr[d.bank]  = cur_ck;
     t_wr_bg[d.bg] = cur_ck;
     t_wr_any      = cur_ck;
-    t_wr_dend     = cur_ck + longint'(cfg_WL) + longint'(d.bl/2);
+    t_wr_dend             = cur_ck + longint'(cfg_WL) + longint'(d.bl/2);
+    t_wr_dend_b[d.bank]   = t_wr_dend;
     if (d.ap) begin
+      // WRA: the precharge waits for the burst to be stored (tWR from the end
+      // of the data), and for tRAS.
       bank_st[d.bank] = BS_PRECHARGING;
-      t_pre[d.bank]   = t_wr_dend + longint'(T.tWR);
+      t_pre[d.bank]   = ap_pre_ck(d.bank,
+                                  t_wr_dend_b[d.bank] + longint'(T.tWR));
       t_pre_any       = t_pre[d.bank];
     end
   endtask
@@ -1144,13 +1164,15 @@ module ddr5_device
       CMD_PREpb: begin
         check_pre(d.bank);
         close_bank(d.bank);
-        t_pre[d.bank] = cur_ck;
+        t_pre[d.bank]       = cur_ck;
+        t_wr_dend_b[d.bank] = NEVER;
       end
       CMD_PREab: begin
         for (i = 0; i < N_BANKS; i++) if (bank_st[i] != BS_IDLE) begin
           check_pre(i);
           close_bank(i);
-          t_pre[i] = cur_ck;
+          t_pre[i]       = cur_ck;
+          t_wr_dend_b[i] = NEVER;
         end
       end
       CMD_PREsb: begin
@@ -1160,7 +1182,8 @@ module ddr5_device
           if (bank_st[b] != BS_IDLE) begin
             check_pre(b);
             close_bank(b);
-            t_pre[b] = cur_ck;
+            t_pre[b]       = cur_ck;
+            t_wr_dend_b[b] = NEVER;
           end
         end
       end
