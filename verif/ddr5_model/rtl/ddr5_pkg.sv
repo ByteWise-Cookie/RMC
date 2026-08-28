@@ -189,6 +189,7 @@ package ddr5_pkg;
   // training, OP[2] 2N mode, OP[3] MPSM, OP[4] CS assertion duration,
   // OP[5] device-15 MPSM, OP[7] internal write timing.
   parameter int MR2  = 2;
+  parameter int MR5  = 5;    // OP[5] DM enable, IO settings
   parameter int MR8_ADDR = 8;
   parameter int MR3  = 3;    // write recovery / RFU per rev
   parameter int MR4  = 4;    // OP[2:0] refresh rate, OP[3] 2x REF indicator,

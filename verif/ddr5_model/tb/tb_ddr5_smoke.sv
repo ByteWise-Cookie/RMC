@@ -114,7 +114,8 @@ module tb_ddr5_smoke;
   //   WL / RL from that cycle.
   task automatic cmd_wr_burst(input int bg, input int ba, input int col,
                               input bit ap,
-                              input logic [DQ_BITS-1:0] pat [16]);
+                              input logic [DQ_BITS-1:0] pat [16],
+                              input bit wp = 1'b1);
     logic [CA_BITS-1:0] c1, c2;
     logic [10:0] c;
     int k;
@@ -128,7 +129,7 @@ module tb_ddr5_smoke;
     c2 = '0;
     c2[8:1] = c[10:3];                          // C10..C3
     c2[10]  = ap ? 1'b0 : 1'b1;                 // CA10 = AP (L = auto-pre)
-    c2[11]  = 1'b1;                             // WR_partial = H (full write)
+    c2[11]  = wp;                               // WR_partial (L = masked write)
 
     @(negedge CK_t);
     k = ck;
@@ -229,6 +230,7 @@ module tb_ddr5_smoke;
   // Test body
   // -------------------------------------------------------------------------
   logic [DQ_BITS-1:0] pat [16];
+  logic [DQ_BITS-1:0] pat2 [16];
   logic [DQ_BITS-1:0] got [16];
   int base_err;
 
@@ -287,11 +289,63 @@ module tb_ddr5_smoke;
       end
     end
 
+    // ---- 6. DM_n masks byte lanes, not whole beats (4.8.1) ----
+    // DM is off by default, so the pin carries nothing and every byte lands.
+    // Turn it on, rewrite the block with the upper byte masked, and the array
+    // should hold the new low byte beside the old high byte.
+    $display("--- DM_n per-byte masking ---");
+    cmd_mrw(8'd5, 8'b0010_0000);          // MR5 OP[5] = 1: DM enable
+    ca_idle(40);
+    for (int i = 0; i < 16; i++) pat2[i] = 16'h5B00 + 16'(i);
+    DM_n = 2'b01;                          // mask DQ[15:8], keep DQ[7:0]
+    cmd_wr_burst(0, 0, 11'h040, 1'b0, pat2, 1'b0);   // WR_partial = L
+    DM_n = '1;
+    ca_idle(90);
+    for (int i = 0; i < 16; i++) begin
+      logic [DQ_BITS-1:0] v, want;
+      v    = dut.backdoor_read(0, 17'h1234, 11'h040 + i);
+      want = {pat[i][15:8], pat2[i][7:0]};
+      if (v !== want) begin
+        $display("DM MISMATCH col %0d: expected %04h got %04h",
+                 11'h040 + i, want, v);
+        fails++;
+      end
+    end
+    if (fails == 0) $display("PASS: DM_n masked only the byte lane it names");
+
+    // WR_partial high with a byte masked is illegal, and so is WR_partial low
+    // once DM has been turned back off.
+    base_err = dut.error_count();
+    DM_n = 2'b01;
+    cmd_wr_burst(0, 0, 11'h040, 1'b0, pat2, 1'b1);   // WR_partial = H
+    DM_n = '1;
+    ca_idle(90);
+    if (dut.error_count() > base_err)
+      $display("PASS: masked write with WR_partial high was caught (%0d new errors)",
+               dut.error_count() - base_err);
+    else begin
+      $display("FAIL: masked write with WR_partial high was NOT caught");
+      fails++;
+    end
+
+    cmd_mrw(8'd5, 8'b0000_0000);          // DM disable
+    ca_idle(40);
+    base_err = dut.error_count();
+    cmd_wr_burst(0, 0, 11'h040, 1'b0, pat2, 1'b0);   // WR_partial = L, DM off
+    ca_idle(90);
+    if (dut.error_count() > base_err)
+      $display("PASS: WR_partial low with DM disabled was caught (%0d new errors)",
+               dut.error_count() - base_err);
+    else begin
+      $display("FAIL: WR_partial low with DM disabled was NOT caught");
+      fails++;
+    end
+
     ca_idle(60);
     cmd_pre_pb(0, 0);
     ca_idle(45);
 
-    // ---- 6. negative test: ACT then CAS before tRCD ----
+    // ---- 7. negative test: ACT then CAS before tRCD ----
     base_err = dut.error_count();
     $display("--- negative test: RD %0d nCK after ACT (tRCD=%0d) ---",
              10, 39);

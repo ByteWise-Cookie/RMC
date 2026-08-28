@@ -292,6 +292,7 @@ module ddr5_device
     logic [MRA_BITS-1:0] mra;
     logic [OP_BITS-1:0]  op;
     int                bl;
+    bit                wp;          // WR_partial, CA11 on a write
   } decoded_t;
 
   // A cleared decode record. Cannot use '{default:0} because the enum field
@@ -300,7 +301,7 @@ module ddr5_device
     decoded_t z;
     z.cmd = CMD_DES; z.bg = 0; z.ba = 0; z.bank = 0;
     z.row = 0; z.col = 0; z.cstart = '0; z.ap = 1'b0;
-    z.mra = '0; z.op = '0; z.bl = 16;
+    z.mra = '0; z.op = '0; z.bl = 16; z.wp = 1'b1;
     return z;
   endfunction
 
@@ -319,6 +320,7 @@ module ddr5_device
     int                 bank, row;
     logic [3:0]         cstart;
     int                 col_base;
+    bit                 wp;          // WR_partial, CA11 (L = masked write)
   } burst_t;
 
   burst_t rd_pend, wr_pend;
@@ -1019,6 +1021,12 @@ module ddr5_device
     return bl;
   endfunction
 
+  // MR5 OP[5], Table 36. With DM disabled the DRAM does not expect a valid
+  // level on DM_n at all, so the pin is ignored rather than read as unmasked.
+  function automatic bit dm_enabled();
+    return mr[MR5][5];
+  endfunction
+
   function automatic bit cfg_rfm_required();
     return mr[MR58][0];
   endfunction
@@ -1161,6 +1169,11 @@ module ddr5_device
     wr_pend.row       = open_row[d.bank];
     wr_pend.cstart    = d.cstart;
     wr_pend.col_base  = d.col;
+    wr_pend.wp        = d.wp;
+    // 4.8.1: WR_partial low is the read-modify-write hint that goes with mask
+    // data, and is only meaningful when DM is enabled.
+    if (!dm_enabled() && !d.wp)
+      prot("WR with WR_partial low while DM is disabled (MR5 OP[5] = 0); 4.8.1 requires WR_partial high");
     t_wr[d.bank]  = cur_ck;
     t_wr_bg[d.bg] = cur_ck;
     t_wr_any      = cur_ck;
@@ -1284,6 +1297,8 @@ module ddr5_device
     // 4.2.1 defines both BL32 modes for x4 devices only, and neither the
     // 32-beat datapath nor Tables 244/245 are modelled here. Say so at the
     // MRW rather than quietly running BL16 bursts afterwards.
+    if (int'(d.mra) == MR5 && d.op[5] && DQ_BITS == 4)
+      prot("MR5 enables DM on a x4 device; 4.8.1 requires the DM setting disabled");
     if (cfg_BL == 32 && !bl32_warned) begin
       bl32_warned = 1'b1;
       if (DQ_BITS != 4)
@@ -1521,6 +1536,7 @@ module ddr5_device
               d.col  = int'({CA[8:1], 3'b000});
               d.cstart = 4'b0000;
               d.ap   = (CA[10] == 1'b0);          // CA10 = AP (L = auto-pre)
+              d.wp   = CA[11];                       // CA11 = WR_partial
               d.bl   = resolve_bl(c1_ca[5]);         // CA5 BL* on cycle 1
               d.cmd  = d.ap ? CMD_WRA : CMD_WR;
               do_write(d);
@@ -1716,6 +1732,7 @@ module ddr5_device
   always @(posedge DQS_t or negedge DQS_t) begin
     int off, col;
     longint unsigned k;
+    logic [DQ_BITS-1:0] merged;
     if (wr_open && RESET_n) begin
       // Rearm on the window's sequence number rather than on having seen a
       // DQS edge while the window was shut: DQS goes high-Z between bursts and
@@ -1727,12 +1744,20 @@ module ddr5_device
       end
       if (wr_beat < wr_pend.nbeats) begin
         wr_beats[wr_beat] = DQ;                   // kept for the CRC check
-        if (DM_n === {(DQ_BITS/8){1'b1}}) begin   // DM_n low masks the beat
-          off = burst_offset_wr(wr_beat, wr_pend.cstart, wr_pend.nbeats);
-          col = {wr_pend.col_base[COL_BITS-1:4], off[3:0]};
-          k   = mem_key(wr_pend.bank, wr_pend.row, col);
-          mem[k] = DQ;
-        end
+        off = burst_offset_wr(wr_beat, wr_pend.cstart, wr_pend.nbeats);
+        col = {wr_pend.col_base[COL_BITS-1:4], off[3:0]};
+        k   = mem_key(wr_pend.bank, wr_pend.row, col);
+        // One DM_n per byte group (4.8.1), each masking only its own byte:
+        // the beat is merged into the array rather than taken or dropped
+        // whole. With DM disabled the pin carries nothing and every byte
+        // lands.
+        merged = mem.exists(k) ? mem[k] : {DQ_BITS{1'bx}};
+        for (int by = 0; by < DQ_BITS/8; by++)
+          if (!dm_enabled() || DM_n[by])
+            merged[by*8 +: 8] = DQ[by*8 +: 8];
+          else if (wr_pend.wp)
+            prot($sformatf("DM_n[%0d] low on beat %0d of a write issued with WR_partial high (4.8.1)", by, wr_beat));
+        mem[k] = merged;
         wr_beat = wr_beat + 1;
         // Gathering the whole block before recomputing the check bits is the
         // read-modify-write a partial (BC8) burst needs, and is a no-op for a
