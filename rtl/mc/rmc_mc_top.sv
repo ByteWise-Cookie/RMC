@@ -10,8 +10,20 @@
 //
 // Ranks are independent (own banks, own pair), so this is a plain genvar loop over N_RANKS.
 //
-// TODO (not here yet): rank demux feeding the per-rank intake, the async req/compl FIFO boundary,
-// the bank timing FSMs that drive bank_ready_vector, and the DFI command fabric on the issue side.
+// Per rank it also instances the per-bank cells (rmc_bank + rmc_mc_bank_sb scoreboard) and a
+// bank-group-aware command arbitration tree. The banks are grouped: N_BANK = N_BG bank-groups x
+// N_BANK_PER_BG banks. Each bank raises act_rdy/cas_rdy/pre_rdy; those are collected as
+// [bank-group][lane] and arbitrated in two levels, one tree per command class (act, cas, pre):
+//
+//   L1  per bank-group : weighted RR over the group's N_BANK_PER_BG banks -> one winner / group
+//   L2  across groups  : weighted RR over the N_BG group-winners          -> the rank's winner
+//
+// Grouping this way keeps same-bank-group spacing (tCCD_L / tRRD_L) and cross-group rotation (hide
+// ACTs, spread CAS) visible to the picker instead of a flat N_BANK scan.
+//
+// TODO (not here yet): decode the arb winners { bg_sel, grp_idx[bg_sel] } back into the per-bank
+// grant one-hots + route the DFI consume as grant_taken, the CSR timing values, the rank demux +
+// async req/compl FIFO boundary upstream, and the DFI command fabric on the issue side.
 
 import rmc_cfg_pkg::*;
 
@@ -132,15 +144,17 @@ module rmc_mc_top #(
 
       // per-bank cells: the issued packet admits into its target bank; the bank's admit_ready is
       // its can_drain back to the TCAM. Packet = {rob_idx, slot, daddr}; daddr = {.., row, col}.
-      for (genvar b = 0; b < N_BANK; b++) begin : g_bank
-        // per-bank command grants. TODO: driven by the command arb; tied off until it exists, so
-        // the FSM and the scoreboard see the same (idle) events and stay consistent.
-        logic grant_act, grant_cas, grant_pre, grant_maint;
-        assign grant_act   = 1'b0;
-        assign grant_cas   = 1'b0;
-        assign grant_pre   = 1'b0;
-        assign grant_maint = 1'b0;
+      // per-bank command grants (one-hot into the N_BANK banks). TODO: decode from the arb winners.
+      logic [N_BANK-1:0] grant_act, grant_cas, grant_pre, grant_maint;
+      assign grant_act   = '0;
+      assign grant_cas   = '0;
+      assign grant_pre   = '0;
+      assign grant_maint = '0;
 
+      // per-bank command readiness, collected as [bank-group][lane] for the two-level arb
+      logic [N_BG-1:0][N_BANK_PER_BG-1:0] act_rdy, cas_rdy, pre_rdy;
+
+      for (genvar b = 0; b < N_BANK; b++) begin : g_bank
         // per-bank timing scoreboard: absolute deadlines vs gc -> can_act/can_cas/can_pre
         logic sb_can_act, sb_can_cas, sb_can_pre;
         rmc_mc_bank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_sb (
@@ -148,7 +162,7 @@ module rmc_mc_top #(
           .gc(gc),
           // TODO: timing values from the CSR shadow; zero until wired (deadlines = gc, always legal)
           .t_rcd('0), .t_rp('0), .t_ras('0), .t_rtp('0), .t_wr('0),
-          .grant_act(grant_act), .grant_cas(grant_cas), .grant_pre(grant_pre),
+          .grant_act(grant_act[b]), .grant_cas(grant_cas[b]), .grant_pre(grant_pre[b]),
           .cas_is_write(~out_is_read[g]),
           .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
         );
@@ -165,15 +179,59 @@ module rmc_mc_top #(
           .can_act      (sb_can_act),
           .can_cas      (sb_can_cas),
           .can_pre      (sb_can_pre),
-          .grant_act    (grant_act),
-          .grant_cas    (grant_cas),
-          .grant_pre    (grant_pre),
-          .grant_maint  (grant_maint)
+          .grant_act    (grant_act[b]),
+          .grant_cas    (grant_cas[b]),
+          .grant_pre    (grant_pre[b]),
+          .grant_maint  (grant_maint[b]),
+          .act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
+          .cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
+          .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG])
           // TODO: maintenance (maint_pending/maint_done) and the issued ACT/CAS/PRE payload
           // (out_*) -> DFI command fabric.
         );
       end
+
+      // --- two-level command arbitration (per rank) ---
+      // L1: inside each bank-group, a weighted RR over its N_BANK_PER_BG banks -> one winner per
+      //     group per class (act, cas, pre). L2: a weighted RR over the N_BG group-winners -> the
+      //     rank's one winner per class. (aging-WRR mode: prio unused; grant_taken is the DFI
+      //     consume pulse - tied off until the command fabric lands, so the aging holds for now.)
+      logic [N_BG-1:0]                    act_grp_win, cas_grp_win, pre_grp_win;
+      logic [N_BG-1:0][BANK_PER_BG_W-1:0] act_grp_idx, cas_grp_idx, pre_grp_idx;
+
+      for (genvar bg = 0; bg < N_BG; bg++) begin : g_grp_arb
+        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act (
+          .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0), .grant_taken(1'b0),
+          .grant_valid(act_grp_win[bg]), .grant_oh(), .grant_idx(act_grp_idx[bg]) );
+        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas (
+          .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0), .grant_taken(1'b0),
+          .grant_valid(cas_grp_win[bg]), .grant_oh(), .grant_idx(cas_grp_idx[bg]) );
+        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_pre (
+          .mclk(mclk), .mreset(mreset), .ready_vector(pre_rdy[bg]), .prio('0), .grant_taken(1'b0),
+          .grant_valid(pre_grp_win[bg]), .grant_oh(), .grant_idx(pre_grp_idx[bg]) );
+      end
+
+      // L2: across bank-groups -> the rank's winning group per class
+      logic            act_win, cas_win, pre_win;
+      logic [BG_W-1:0] act_bg_sel, cas_bg_sel, pre_bg_sel;
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_top (
+        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(1'b0),
+        .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_top (
+        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(1'b0),
+        .grant_valid(cas_win), .grant_oh(), .grant_idx(cas_bg_sel) );
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_pre_top (
+        .mclk(mclk), .mreset(mreset), .ready_vector(pre_grp_win), .prio('0), .grant_taken(1'b0),
+        .grant_valid(pre_win), .grant_oh(), .grant_idx(pre_bg_sel) );
+
+      // TODO: winning bank = { *_bg_sel, *_grp_idx[*_bg_sel] } -> drive grant_act/cas/pre one-hot
+      // into the N_BANK banks, and route the DFI consume pulse back as grant_taken to both levels.
+
+
     end
   endgenerate
+
+
+
 
 endmodule : rmc_mc_top
