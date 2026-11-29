@@ -28,9 +28,16 @@ SBY_wspltr := cif/rmc_cif_w_burst_spltr/rmc_cif_w_burst_spltr.sby
 SBY_wrob := cif/rmc_cif_wrob/rmc_cif_wrob.sby
 SBY_wpktgen := cif/rmc_cif_w_pkt_gen/rmc_cif_w_pkt_gen.sby
 SBY_wresp := cif/rmc_cif_w_resp/rmc_cif_w_resp.sby
+# memory controller
+SBY_wlre := mc/rmc_mc_wlre/rmc_mc_wlre.sby
+SBY_tcam := mc/rmc_mc_tcam/rmc_mc_tcam.sby
+SBY_wrr  := mc/rmc_mc_wrr_arb/rmc_mc_wrr_arb.sby
+SBY_pick2 := mc/rmc_mc_pick2/rmc_mc_pick2.sby
+SBY_bank := mc/rmc_bank/rmc_bank.sby
+SBY_banksb := mc/rmc_mc_bank_sb/rmc_mc_bank_sb.sby
 SBY_tut := tutorial/tut_cnt.sby
 
-MODULES := rrob rspltr rresp frptr awbuf wdfifo waccum wspltr wrob wpktgen wresp tut
+MODULES := rrob rspltr rresp frptr awbuf wdfifo waccum wspltr wrob wpktgen wresp wlre tcam wrr pick2 bank banksb tut
 
 .PHONY: all $(MODULES) traces wave clean
 # tut is a teaching example with an expected failure; run it by name
