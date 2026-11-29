@@ -311,6 +311,9 @@ module rmc_cif_r_resp_fv #(
   `COVER(c_narrow,    run && 32'(size_q) < BEAT_LSB && rvalid); // a narrow burst in flight
   `COVER(c_two_ch,    run && cnt_q[0] != '0 && cnt_q[N_CH-1] != '0); // both channels used
   `COVER(c_slverr,    rvalid && rresp == 2'b10);
+  // long narrow bursts (github #5): every ARLEN bit reaches the beat compare
+  `COVER(c_len64,     run && len_q == 8'd64  && 32'(size_q) == 2 && rvalid);
+  `COVER(c_len255,    run && len_q == 8'd255 && 32'(size_q) == 2 && rvalid);
   `COVER(c_narrow_x,  rvalid && rready && rlast && 32'(r_size) < BEAT_LSB
                       && r_lo[OFF_W-1:0] != '0
                       && r_lo[PAGE_LSB-1:OFF_W] != ref_addr(r_out)[PAGE_LSB-1:OFF_W]);

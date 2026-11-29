@@ -204,6 +204,13 @@ module rmc_cif_r_burst_spltr_fv #(
   `ASSERT(a_id,  !admit || admit_id == s1_id);
   `ASSERT(a_lo,  !admit || admit_addr_lo == s1_addr[PAGE_LSB-1:0]);
 
+  // the request is captured whole and handed on whole (github #5: ARLEN[7:6] were dropped)
+  `ASSERT(a_len_in, !$past(aresetn) || !$past(rmc_cif_r_burst_spltr.ar_valid && ar_ready) ||
+          (s1_len == $past(rmc_cif_r_burst_spltr.ar_len) && s1_addr == $past(rmc_cif_r_burst_spltr.ar_addr)
+           && s1_size == $past(rmc_cif_r_burst_spltr.ar_size)));
+  `ASSERT(a_len_out, !admit || (8'(rmc_cif_r_burst_spltr.admit_len) == 8'(s1_len)
+          && $bits(s1_len) == 8 && rmc_cif_r_burst_spltr.admit_size == s1_size));
+
   // admit handshake
   `ASSERT(a_admit_free,    !admit || rob_free);                 // only with a ROB slot
   `ASSERT(a_admit_notfull, !admit || !fv_full);                 // and queue room
