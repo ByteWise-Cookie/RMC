@@ -1,0 +1,31 @@
+# rmc_mc_wlre formal run. Run from fv/:  make wlre [T=<task>]
+#   q8 QUANTUM=8 (default, power of 2)    q5 QUANTUM=5 (counter wider than the quantum)
+
+[tasks]
+q8_prove q8 prove
+q8_cover q8 cover
+q8_bmc   q8 bmc
+q5_bmc   q5 bmc
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 30
+bmc:   mode bmc
+bmc:   depth 25
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+q8: read_slang --top rmc_mc_wlre --no-implicit-memories -D FORMAL -G QUANTUM=8 rmc_mc_wlre.sv rmc_mc_wlre_fv.sv rmc_mc_wlre_bind.sv
+q5: read_slang --top rmc_mc_wlre --no-implicit-memories -D FORMAL -G QUANTUM=5 rmc_mc_wlre.sv rmc_mc_wlre_fv.sv rmc_mc_wlre_bind.sv
+prep -top rmc_mc_wlre
+async2sync
+
+[files]
+../rtl/mc/rmc_mc_wlre.sv
+mc/rmc_mc_wlre/rmc_mc_wlre_fv.sv
+mc/rmc_mc_wlre/rmc_mc_wlre_bind.sv
