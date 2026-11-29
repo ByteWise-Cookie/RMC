@@ -28,6 +28,7 @@
 module rmc_mc_rank_sb #(
   parameter int GC_W    = 20,               // global cycle counter width (spec)
   parameter int TIMER_W = 11,               // CSR timing-value width (<= GC_W)
+  parameter int RFC_W   = 12,               // refresh timing width (tRFC exceeds the common field)
   parameter int FAW_N   = 4                 // activates allowed per tFAW window (JEDEC: 4)
 )(
   input  logic                mclk,
@@ -42,7 +43,7 @@ module rmc_mc_rank_sb #(
   input  logic [TIMER_W-1:0]  t_faw,        // four-activate window
   input  logic [TIMER_W-1:0]  t_wtr,        // WR  -> RD turnaround (effective, from write data end)
   input  logic [TIMER_W-1:0]  t_rtw,        // RD  -> WR turnaround
-  input  logic [TIMER_W-1:0]  t_rfc,        // refresh cycle (whole-rank stall)
+  input  logic [RFC_W-1:0]    t_rfc,        // refresh cycle (whole-rank stall)
 
   // command events seen by the rank (the arb grants to any bank this cycle)
   input  logic                grant_act_rank,

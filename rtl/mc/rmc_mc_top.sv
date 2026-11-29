@@ -29,14 +29,15 @@
 //
 // A three-level timing gate (per-bank bank_sb < bank-group bg_sb < rank rank_sb) ANDs its legality
 // into each bank's can_act/can_cas, so the ready outputs already honour all DDR spacing; the CAS
-// turnaround is direction-matched off the bank's head op. All scoreboard timing values are the CSR
-// shadow, stubbed to zero here (deadlines = gc, always legal) until the shadow is wired.
+// turnaround is direction-matched off the bank's head op. The scoreboard t_* come from the per-rank
+// rmc_mc_timing_csr shadow (placeholder defaults; PHY post-training update stubbed).
 //
-// TODO (not here yet): the CSR timing shadow feeding every t_* above, the DQ-bus / maintenance
-// sources now stubbed in the CA-mux, the rank demux + async req/compl FIFO boundary upstream, and
+// TODO (not here yet): the DQ-bus / maintenance sources now stubbed in the CA-mux, the PHY update
+// interface into the timing shadow, the rank demux + async req/compl FIFO boundary upstream, and
 // the DFI command fabric on the issue side.
 
 import rmc_cfg_pkg::*;
+import rmc_mc_timing_pkg::*;
 
 module rmc_mc_top #(
   parameter int DEPTH     = PKTS_PER_RANK,   // scheduler entries per direction, per rank
@@ -83,6 +84,16 @@ module rmc_mc_top #(
   always_ff @(posedge mclk or negedge mreset)
     if (!mreset) gc <= '0;
     else         gc <= gc + GC_W'(1);
+
+  // MC timing shadow: one rmc_timing_t per rank, read by the scoreboards below. Loaded with
+  // placeholder defaults; the PHY/firmware post-training update port is stubbed off for now.
+  localparam int RFC_W = 12;
+  rmc_timing_t [N_RANKS-1:0] tmg;
+  rmc_mc_timing_csr #( .NR(N_RANKS) ) u_timing_csr (
+    .clk(mclk), .rst_n(mreset),
+    .upd_valid(1'b0), .upd_rank('0), .upd_sel('0), .upd_data('0),
+    .timing(tmg)
+  );
 
   genvar g;
   generate
@@ -176,8 +187,8 @@ module rmc_mc_top #(
         rmc_mc_bank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_sb (
           .mclk(mclk), .mreset(mreset),
           .gc(gc),
-          // TODO: timing values from the CSR shadow; zero until wired (deadlines = gc, always legal)
-          .t_rcd('0), .t_rp('0), .t_ras('0), .t_rtp('0), .t_wr('0),
+          .t_rcd(TIMER_W'(tmg[g].t_rcd)), .t_rp(TIMER_W'(tmg[g].t_rp)), .t_ras(TIMER_W'(tmg[g].t_ras)),
+          .t_rtp(TIMER_W'(tmg[g].t_rtp)), .t_wr(TIMER_W'(tmg[g].t_wr_eff)),
           .grant_act(grant_act[b]), .grant_cas(grant_cas[b]), .grant_pre(grant_pre[b]),
           .cas_is_write(~out_is_read[g]),
           .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
@@ -316,8 +327,7 @@ module rmc_mc_top #(
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_bg_sb
         rmc_mc_bg_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_bg_sb (
           .mclk(mclk), .mreset(mreset), .gc(gc),
-          // TODO: tRRD_L / tCCD_L from the CSR shadow; zero until wired (deadlines = gc, legal)
-          .t_rrd_l('0), .t_ccd_l('0),
+          .t_rrd_l(TIMER_W'(tmg[g].t_rrd_l)), .t_ccd_l(TIMER_W'(tmg[g].t_ccd_l)),
           .grant_act_bg(|grant_act[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
           .grant_cas_bg(|grant_cas[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
           .can_act_bg(can_act_bg[bg]), .can_cas_bg(can_cas_bg[bg])
@@ -325,10 +335,11 @@ module rmc_mc_top #(
       end
 
       wire grant_cas_any = |grant_cas;
-      rmc_mc_rank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_rank_sb (
+      rmc_mc_rank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W), .RFC_W(RFC_W) ) u_rank_sb (
         .mclk(mclk), .mreset(mreset), .gc(gc),
-        // TODO: tRRD_S / tCCD_S / tFAW / tWTR / tRTW / tRFC from the CSR shadow; zero until wired
-        .t_rrd_s('0), .t_ccd_s('0), .t_faw('0), .t_wtr('0), .t_rtw('0), .t_rfc('0),
+        .t_rrd_s(TIMER_W'(tmg[g].t_rrd_s)), .t_ccd_s(TIMER_W'(tmg[g].t_ccd_s)),
+        .t_faw(TIMER_W'(tmg[g].t_faw)), .t_wtr(TIMER_W'(tmg[g].t_wtr_l)),
+        .t_rtw(TIMER_W'(tmg[g].t_rtw)), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
         .grant_act_rank(|grant_act),
         .grant_rd_rank (grant_cas_any & ~bank_out_op[cas_bank]),
         .grant_wr_rank (grant_cas_any &  bank_out_op[cas_bank]),
