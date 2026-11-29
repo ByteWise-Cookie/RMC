@@ -23,9 +23,13 @@
 // Grouping ACT/CAS this way keeps same-bank-group spacing (tCCD_L / tRRD_L) and cross-group rotation
 // (hide ACTs, spread CAS) visible to the picker instead of a flat N_BANK scan.
 //
-// TODO (not here yet): decode the arb winners { bg_sel, grp_idx[bg_sel] } back into the per-bank
-// grant one-hots + route the DFI consume as grant_taken, the CSR timing values, the rank demux +
-// async req/compl FIFO boundary upstream, and the DFI command fabric on the issue side.
+// The three class winners feed an L3 cross-class CA-mux (maint > CAS[dq free] > ACT > PRE) that
+// picks the one command per rank per cycle; a grant decode drives the picked class's per-bank grant
+// one-hot, which feeds back as each arb's grant_taken (so WRR aging advances only on a served path).
+//
+// TODO (not here yet): the rank-scope can_* gate (BG + rank scoreboards) masking the ready inputs,
+// the CSR timing values, the DQ-bus / maintenance sources now stubbed in the CA-mux, the rank demux
+// + async req/compl FIFO boundary upstream, and the DFI command fabric on the issue side.
 
 import rmc_cfg_pkg::*;
 
@@ -146,12 +150,9 @@ module rmc_mc_top #(
 
       // per-bank cells: the issued packet admits into its target bank; the bank's admit_ready is
       // its can_drain back to the TCAM. Packet = {rob_idx, slot, daddr}; daddr = {.., row, col}.
-      // per-bank command grants (one-hot into the N_BANK banks). TODO: decode from the arb winners.
+      // per-bank command grants (one-hot into the N_BANK banks). Driven by the L3 decode below from
+      // the cross-class winner; the select tree (L1/L2/pick-2) sits between here and that decode.
       logic [N_BANK-1:0] grant_act, grant_cas, grant_pre, grant_maint;
-      assign grant_act   = '0;
-      assign grant_cas   = '0;
-      assign grant_pre   = '0;
-      assign grant_maint = '0;
 
       // per-bank command readiness, collected as [bank-group][lane] for the two-level arb
       logic [N_BG-1:0][N_BANK_PER_BG-1:0] act_rdy, cas_rdy, pre_rdy;
@@ -200,13 +201,22 @@ module rmc_mc_top #(
       // unused; grant_taken is the DFI consume - tied off until the command fabric lands.)
       logic [N_BG-1:0]                    act_grp_win, cas_grp_win;
       logic [N_BG-1:0][BANK_PER_BG_W-1:0] act_grp_idx, cas_grp_idx;
+      logic                               act_win, cas_win;
+      logic [BG_W-1:0]                    act_bg_sel, cas_bg_sel;
+      logic [BANK_W-1:0]                  act_bank, cas_bank;   // winner bank, carried beside L2 select
+      // L3 cross-class selects (driven by the CA-mux below; fed back here as the arb grant_taken so
+      // aging only advances on the path actually served - without a real consume the WRR collapses
+      // to fixed lowest-index priority).
+      logic                               sel_maint, sel_cas, sel_act, sel_pre;
 
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_grp_arb
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act (
-          .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0), .grant_taken(1'b0),
+          .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0),
+          .grant_taken(sel_act & (act_bg_sel == BG_W'(bg))),
           .grant_valid(act_grp_win[bg]), .grant_oh(), .grant_idx(act_grp_idx[bg]) );
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas (
-          .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0), .grant_taken(1'b0),
+          .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0),
+          .grant_taken(sel_cas & (cas_bg_sel == BG_W'(bg))),
           .grant_valid(cas_grp_win[bg]), .grant_oh(), .grant_idx(cas_grp_idx[bg]) );
       end
 
@@ -221,17 +231,12 @@ module rmc_mc_top #(
       //
       // NOTE: the rank-scope can_* gate (BG + rank scoreboards: tCCD_L/tRRD_L at BG, tFAW/tRRD_S/
       // turnaround at rank) is not built yet - it will mask act_rdy/cas_rdy at the bank inputs,
-      // upstream of L1, so L2 here is final once that gate lands. grant_taken stays the DFI consume,
-      // tied off until the command fabric exists.
-      logic                    act_win, cas_win;
-      logic [BG_W-1:0]         act_bg_sel, cas_bg_sel;
-      logic [BANK_W-1:0]       act_bank, cas_bank;    // winner bank, carried beside the group select
-
+      // upstream of L1, so L2 here is final once that gate lands.
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
-        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(1'b0),
+        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act),
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_l2 (
-        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(1'b0),
+        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(sel_cas),
         .grant_valid(cas_win), .grant_oh(), .grant_idx(cas_bg_sel) );
 
       assign act_bank = { act_bg_sel, act_grp_idx[act_bg_sel] };
@@ -250,10 +255,43 @@ module rmc_mc_top #(
         .g1_valid(pre1_win), .g1_oh(pre1_oh), .g1_idx(pre1_idx)
       );
 
-      // TODO: BG + rank scoreboards + rank-scope can_* gate on the bank ready inputs (upstream of
-      // L1), then the CA-mux final pick { maint > CAS(dqFree) > ACT/PRE } over act_bank/cas_bank/the
-      // pre winners, then decode the pick to per-bank grant one-hots + route grant_taken.
+      // --- L3: cross-class CA-mux (one command / rank / cycle on the DFI CA bus) ---
+      // The three class paths above each resolve a winner; only one command can be driven per cycle.
+      // Fixed priority: maintenance (REF/RFM) > CAS > ACT > PRE. CAS is further gated by the DQ data
+      // bus being free (a prior CAS's data must have drained), so a blocked CAS yields to ACT/PRE
+      // rather than stalling the bus. ACT is taken before PRE: opening rows keeps future CAS fed.
+      // PRE uses only pick-2's first winner here; pre1 is held (its bank stays pre_rdy next cycle).
+      wire              dq_free     = 1'b1;          // TODO: DQ-bus occupancy tracker (rank sb)
+      wire              maint_req   = 1'b0;          // TODO: maintenance engine request...
+      wire [BANK_W-1:0] maint_bank  = '0;            // ...and its target bank
 
+      wire cas_go = cas_win & dq_free;
+      assign sel_maint = maint_req;
+      assign sel_cas   = ~sel_maint & cas_go;
+      assign sel_act   = ~sel_maint & ~sel_cas & act_win;
+      assign sel_pre   = ~sel_maint & ~sel_cas & ~sel_act & pre0_win;
+
+      wire              cmd_valid = sel_maint | sel_cas | sel_act | sel_pre;
+      wire [BANK_W-1:0] cmd_bank  = sel_maint ? maint_bank
+                                  : sel_cas   ? cas_bank
+                                  : sel_act   ? act_bank
+                                  :             pre0_idx;
+
+      // grant decode: the picked class drives a one-hot into its target bank; the others stay 0.
+      always_comb begin
+        grant_act   = '0;
+        grant_cas   = '0;
+        grant_pre   = '0;
+        grant_maint = '0;
+        if (sel_act)   grant_act[act_bank]     = 1'b1;
+        if (sel_cas)   grant_cas[cas_bank]     = 1'b1;
+        if (sel_pre)   grant_pre               = pre0_oh;
+        if (sel_maint) grant_maint[maint_bank] = 1'b1;
+      end
+
+      // grant_taken: the DFI consumes the driven command this cycle. No command fabric yet, so the
+      // winner is consumed as soon as it is picked (cmd_valid). TODO: gate on the DFI CA accept.
+      wire grant_taken = cmd_valid;
 
     end
   endgenerate
