@@ -1,0 +1,32 @@
+# rmc_mc_wrr_arb formal run. Run from fv/:  make wrr [T=<task>]
+#   w4 aging WRR (PRIORITY_EN=0), 4 inputs, WEIGHT_WIDTH=2
+#   p4 strict priority (PRIORITY_EN=1), 4 inputs, PRIO_WIDTH=2
+
+[tasks]
+w4_prove w4 prove
+w4_cover w4 cover
+p4_prove p4 prove
+p4_bmc   p4 bmc
+
+[options]
+prove: mode prove
+prove: depth 6
+cover: mode cover
+cover: depth 20
+bmc:   mode bmc
+bmc:   depth 20
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+w4: read_slang --top rmc_mc_wrr_arb --no-implicit-memories -D FORMAL -G INPUT_WIDTH=4 -G WEIGHT_WIDTH=2 -G PRIO_WIDTH=2 -G PRIORITY_EN=0 rmc_mc_wrr_arb.sv rmc_mc_wrr_arb_fv.sv rmc_mc_wrr_arb_bind.sv
+p4: read_slang --top rmc_mc_wrr_arb --no-implicit-memories -D FORMAL -G INPUT_WIDTH=4 -G WEIGHT_WIDTH=2 -G PRIO_WIDTH=2 -G PRIORITY_EN=1 rmc_mc_wrr_arb.sv rmc_mc_wrr_arb_fv.sv rmc_mc_wrr_arb_bind.sv
+prep -top rmc_mc_wrr_arb
+async2sync
+
+[files]
+../rtl/mc/mc_utils/rmc_mc_wrr_arb.sv
+mc/rmc_mc_wrr_arb/rmc_mc_wrr_arb_fv.sv
+mc/rmc_mc_wrr_arb/rmc_mc_wrr_arb_bind.sv
