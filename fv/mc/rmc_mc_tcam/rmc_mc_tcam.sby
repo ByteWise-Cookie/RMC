@@ -1,0 +1,32 @@
+# rmc_mc_packet_tcam pair formal run. Run from fv/:  make tcam [T=<task>]
+#   d2 DEPTH=2    d4 DEPTH=4
+
+[tasks]
+d2_bmc   d2 bmc
+d2_cover d2 cover
+d2_prove d2 prove
+d4_bmc   d4 bmc
+
+[options]
+prove: mode prove
+prove: depth 6
+cover: mode cover
+cover: depth 25
+bmc:   mode bmc
+bmc:   depth 20
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+d2: read_slang --top rmc_mc_tcam_pair --no-implicit-memories -D FORMAL -G DEPTH=2 rmc_cfg_pkg.sv rmc_mc_wlre.sv rmc_mc_packet_tcam.sv rmc_mc_tcam_pair.sv
+d4: read_slang --top rmc_mc_tcam_pair --no-implicit-memories -D FORMAL -G DEPTH=4 rmc_cfg_pkg.sv rmc_mc_wlre.sv rmc_mc_packet_tcam.sv rmc_mc_tcam_pair.sv
+prep -top rmc_mc_tcam_pair
+async2sync
+
+[files]
+../rtl/rtl_pkg_config/rmc_cfg_pkg.sv
+../rtl/mc/rmc_mc_wlre.sv
+../rtl/mc/rmc_mc_packet_tcam.sv
+mc/rmc_mc_tcam/rmc_mc_tcam_pair.sv
