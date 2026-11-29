@@ -1,0 +1,34 @@
+# rmc_bank formal run. Run from fv/:  make bank [T=<task>]
+#   q4     Q_DEPTH=4 MAX_WEIGHT=2: protocol, payload, cap
+#   q4row  plus a_cas_row  (a packet is CASed while its own row is open)
+#   q4ord  plus a_order    (same-line admit order)
+
+[tasks]
+q4_bmc    q4 bmc
+q4_cover  q4 cover
+q4row_bmc q4row bmc
+q4ord_bmc q4ord bmc
+
+[options]
+bmc:   mode bmc
+bmc:   depth 14
+cover: mode cover
+cover: depth 25
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+q4:    read_slang --top rmc_bank --no-implicit-memories -D FORMAL -G Q_DEPTH=4 -G MAX_WEIGHT=2 -G SPTR_W=3 rmc_cfg_pkg.sv rmc_fifo.sv rmc_bank.sv rmc_bank_fv.sv rmc_bank_bind.sv
+q4row: read_slang --top rmc_bank --no-implicit-memories -D FORMAL -D FV_ROW -G Q_DEPTH=4 -G MAX_WEIGHT=2 -G SPTR_W=3 rmc_cfg_pkg.sv rmc_fifo.sv rmc_bank.sv rmc_bank_fv.sv rmc_bank_bind.sv
+q4ord: read_slang --top rmc_bank --no-implicit-memories -D FORMAL -D FV_ORDER -G Q_DEPTH=4 -G MAX_WEIGHT=2 -G SPTR_W=3 rmc_cfg_pkg.sv rmc_fifo.sv rmc_bank.sv rmc_bank_fv.sv rmc_bank_bind.sv
+prep -top rmc_bank
+async2sync
+
+[files]
+../rtl/rtl_pkg_config/rmc_cfg_pkg.sv
+../rtl/utils/rmc_fifo.sv
+../rtl/mc/rmc_bank.sv
+mc/rmc_bank/rmc_bank_fv.sv
+mc/rmc_bank/rmc_bank_bind.sv
