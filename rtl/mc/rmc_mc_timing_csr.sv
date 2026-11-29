@@ -1,0 +1,44 @@
+// rmc_mc_timing_csr.sv
+//
+// MC timing shadow registers, one rmc_timing_t per rank. Holds the DDR5 AC timing the scheduler
+// scoreboards (and, later, the refresh / RFM / ZQ / mode-register / low-power / init engines) read.
+// Reset loads the placeholder defaults from rmc_mc_timing_pkg; the per-rank shadow is then read-only
+// to the rest of the MC.
+//
+// Update interface (upd_*): the PHY/firmware rewrites the shadow post-training, before normal
+// traffic. That interface is NOT specified yet - the port is present so the register map is stable,
+// but there is no field decode or handshake here. Until it lands the shadow holds the defaults.
+
+import rmc_cfg_pkg::*;
+import rmc_mc_timing_pkg::*;
+
+module rmc_mc_timing_csr #(
+  parameter int NR     = N_RANKS,
+  parameter int DATA_W = 20                 // widest shadow field (t_xpr); update data bus width
+)(
+  input  logic                 clk,
+  input  logic                 rst_n,
+
+  // post-training update from the PHY/firmware (stubbed - see header)
+  input  logic                 upd_valid,
+  input  logic [RANK_W-1:0]    upd_rank,
+  input  logic [7:0]           upd_sel,     // field selector (enum TBD with the update spec)
+  input  logic [DATA_W-1:0]    upd_data,
+
+  // per-rank timing shadow (read-only to the MC)
+  output rmc_timing_t [NR-1:0] timing
+);
+
+  rmc_timing_t [NR-1:0] shadow;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      for (int r = 0; r < NR; r++) shadow[r] <= RMC_TIMING_DFLT;
+    end
+    // TODO (post-training update spec): decode upd_sel into the addressed field of shadow[upd_rank]
+    // on upd_valid. No write path yet; the shadow holds the reset defaults.
+  end
+
+  assign timing = shadow;
+
+endmodule : rmc_mc_timing_csr
