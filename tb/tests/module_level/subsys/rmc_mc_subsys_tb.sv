@@ -43,7 +43,7 @@ module rmc_mc_subsys_tb;
   logic [1:0]  dfi_cmd_freq_ratio, dfi_data_freq_ratio;
   logic        csr_mr_wr_req, csr_mr_wr_require_idle;
   logic        csr_mr_wr_ready = 0, csr_mr_wr_busy = 0, csr_mr_wr_done = 0, csr_mr_wr_error = 0;
-  logic [5:0]  csr_mr_wr_addr;
+  logic [7:0]  csr_mr_wr_addr;
   logic [7:0]  csr_mr_wr_data;
   logic [RANK_W-1:0] csr_mr_wr_rank;
   logic [NC-1:0][NR-1:0]               rd_pkt_valid, wr_pkt_valid, rd_tcam_ready, wr_tcam_ready;
@@ -55,11 +55,37 @@ module rmc_mc_subsys_tb;
   logic [NC-1:0][NR-1:0][NB-1:0]       ref_req = '0, ref_done = '0;
   logic [13:0] t_mrd = 14'd4;
   logic [NC-1:0] mr_wr_req = '0, mr_wr_ready, mr_wr_require_idle = '0, mr_wr_busy, mr_wr_done, mr_wr_error;
-  logic [NC-1:0][5:0]         mr_wr_addr = '0, mr_issue_addr;
+  logic [NC-1:0][7:0]         mr_wr_addr = '0, mr_issue_addr;
   logic [NC-1:0][7:0]         mr_wr_data = '0, mr_issue_data;
   logic [NC-1:0][RANK_W-1:0]  mr_wr_rank = '0, mr_issue_rank;
   logic [NC-1:0][NR-1:0]      gate_pwr = '0, gate_mr, rank_idle;
   logic [NC-1:0]              mr_issue_pending, mr_sched_ack = '0, dq_drained;
+
+  // MRR side held idle: covered by tb/tests/module_level/mrr
+  logic [NC-1:0][1:0]         mr_sched_phase = '0;
+  logic [NC-1:0]              mr_issue_is_read, mrr_req = '0, mrr_ready, mrr_busy, mrr_data_valid;
+  logic [NC-1:0][7:0]         mrr_req_addr = '0, mrr_data;
+  logic [NC-1:0][RANK_W-1:0]  mrr_req_rank = '0, mrr_rank;
+  logic [NC-1:0]              mrr_error, mr_fatal, rd_unexpected;
+  logic [13:0]                t_mrr = 14'd8;
+  logic [19:0]                t_mrr_timeout = 20'd1000;
+  logic [7:0]                 t_rddata_en = 8'd4, t_rddata_cs = 8'd0, t_rddata_cs_len = 8'd0;
+  logic [NC-1:0][4:0]         cfg_mrr_lane = '0;
+  logic                       cfg_ui_hi_first = 0;
+  logic [NC-1:0][3:0]         dfi_rddata_en;
+  logic [NC-1:0][3:0][NR-1:0] dfi_rddata_cs;
+  logic [NC-1:0][3:0][63:0]   dfi_rddata = '0;
+  logic [NC-1:0][3:0][3:0]    dfi_rddata_valid = '0;
+
+  // MR polling off here (the CSR interval resets to 0): see tb/tests/module_level/mr_poll
+  logic [7:0]                       cfg_poll_mr_addr = 8'd4;
+  logic [NR-1:0]                    cfg_poll_rank_en = '1;
+  logic [7:0]                       cfg_poll_dev_en = '1;
+  logic [NC-1:0][7:0][4:0]          cfg_poll_lane = '0;
+  logic [NC-1:0]                    poll_busy, poll_halted, poll_update;
+  logic [NC-1:0][NR-1:0][7:0][7:0]  poll_data;
+  logic [NC-1:0][NR-1:0][7:0]       poll_valid, poll_err, poll_mr_addr;
+  logic [NC-1:0][RANK_W-1:0]        poll_update_rank;
 
   rmc_mc_subsys dut (.*);
 

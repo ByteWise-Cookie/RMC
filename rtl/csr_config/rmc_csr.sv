@@ -19,9 +19,9 @@
 //   0x0004  TRAIN_EN             -       RSVD    -      reserved, not implemented
 //   0x0008  SOFT_RESET           -       RSVD    -      reserved, not implemented
 //   0x000C  INIT_STATUS          [11:0]  RO      0      rmc_init status, live (see below)
-//   0x0204  MRR_POLL_INTERVAL    -       RSVD    -      reserved, not implemented
+//   0x0204  MRR_POLL_INTERVAL    [19:0]  RW      param  MR poll period in mclk (gc) cycles, 0 = off
 //   0x1000  MR_WR_REQ            1       WO      0      write 1: request an MR write; reads 0
-//   0x1004  MR_WR_ADDR           [5:0]   RW      0
+//   0x1004  MR_WR_ADDR           [7:0]   RW      0
 //   0x1008  MR_WR_DATA           [7:0]   RW      0
 //   0x100C  MR_WR_RANK           RANK_W  RW      0      ignored by the driver with one rank
 //   0x1010  MR_WR_REQUIRE_IDLE   1       RW      1
@@ -30,6 +30,12 @@
 //   0x101C  MR_WR_DONE           1       RO      0
 //   0x1020  MR_WR_ERROR          1       RO      0
 //   (Reset value 0 for ADDR / DATA / RANK is a project choice; the spec states none.)
+//
+// MRR_POLL_INTERVAL: the documented default is 32 x tREFI, which depends on the clock, so the
+//   reset value is the parameter MRR_POLL_RST (0 = off unless the integrator sets it). The poller
+//   uses it live, so it is reset by mreset only ("persistent"): an APB reset neither changes it
+//   nor disturbs the MC through an asynchronous clear. Writes in the APB-reset window of
+//   RESET AND CLOCK are NOT blocked for this register.
 //
 // INIT_STATUS, straight from rmc_init (same clock as pclk, see RESET AND CLOCK):
 //   [0] busy   [1] done   [2] error (init failed, scheduler stays blocked until mreset)
@@ -113,9 +119,11 @@ import rmc_cfg_pkg::*;
 module rmc_csr #(
   parameter int APB_AW    = 13,
   parameter int APB_DW    = 32,
-  parameter int MR_ADDR_W = 6,        // must match rmc_mc_mrw_driver
+  parameter int MR_ADDR_W = 8,        // must match rmc_mc_mrw_driver
   parameter int MR_DATA_W = 8,        // must match rmc_mc_mrw_driver
-  parameter int SYNC_STAGES = 2       // flops per presetn synchroniser stage, >= 2
+  parameter int SYNC_STAGES = 2,      // flops per presetn synchroniser stage, >= 2
+  parameter int POLL_W    = 20,       // MRR_POLL_INTERVAL width (gc width)
+  parameter int MRR_POLL_RST = 0      // its reset value, 0 = polling off
 )(
   input  logic                 pclk,
   input  logic                 presetn,
@@ -140,6 +148,9 @@ module rmc_csr #(
   input  logic                 init_err_phy_lost,
   input  logic                 init_err_cfg,
   input  logic [3:0]           init_state,
+
+  // to the MR pollers
+  output logic [POLL_W-1:0]    mrr_poll_interval,
 
   // MR write request / status (rmc_mc_mrw_driver)
   output logic                 mr_wr_req,
@@ -245,6 +256,7 @@ module rmc_csr #(
       A_INIT_KICK:          rd_value = '0;                          // pulse: reads 0
       A_INIT_STATUS: begin  rd_value = APB_DW'(init_status); is_read_only = 1'b1; end
       A_MR_WR_REQ:          rd_value = '0;                          // pulse: reads 0
+      A_MRR_POLL_INTERVAL:  rd_value = APB_DW'(mrr_poll_interval);
       A_MR_WR_ADDR:         rd_value = APB_DW'(stg_addr);
       A_MR_WR_DATA:         rd_value = APB_DW'(stg_data);
       A_MR_WR_RANK:         rd_value = APB_DW'(stg_rank);
@@ -254,8 +266,7 @@ module rmc_csr #(
       A_MR_WR_DONE:  begin  rd_value = APB_DW'(sw_done);  is_read_only = 1'b1; end
       A_MR_WR_ERROR: begin  rd_value = APB_DW'(sw_error); is_read_only = 1'b1; end
       A_TRAIN_EN,
-      A_SOFT_RESET,
-      A_MRR_POLL_INTERVAL: begin is_mapped = 1'b0; is_reserved = 1'b1; end
+      A_SOFT_RESET: begin is_mapped = 1'b0; is_reserved = 1'b1; end
       default:             is_mapped = 1'b0;                        // unmapped
     endcase
   end
@@ -290,6 +301,12 @@ module rmc_csr #(
         default:              ;
       endcase
     end
+  end
+
+  // live configuration: reset with the MC, not by the APB reset (see header)
+  always_ff @(posedge pclk or negedge mreset) begin
+    if (!mreset)                                    mrr_poll_interval <= POLL_W'(MRR_POLL_RST);
+    else if (wr_ok && paddr == A_MRR_POLL_INTERVAL) mrr_poll_interval <= pwdata[POLL_W-1:0];
   end
 
   // ---------------------------------------------------------------- request + pulses

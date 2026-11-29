@@ -22,7 +22,7 @@
 `timescale 1ns/1ps
 
 module rmc_mc_mrw_driver_tb #(
-  parameter int MR_ADDR_W = 6
+  parameter int MR_ADDR_W = 8
 );
   import rmc_cfg_pkg::*;
 
@@ -56,6 +56,14 @@ module rmc_mc_mrw_driver_tb #(
   logic [MR_ADDR_W-1:0]                            req_mr_addr;
   logic [7:0]                                      req_mr_data;
   logic                                            sched_ack = 1'b0;
+
+  // MRR side held idle: MRR is covered by tb/tests/module_level/mrr
+  logic                  mrr_req = 0, rd_done = 0;
+  logic [MR_ADDR_W-1:0]  mrr_req_addr = '0;
+  logic [RANK_W-1:0]     mrr_req_rank = '0;
+  logic [13:0]           t_mrr = 14'd4;
+  logic [GC_W-1:0]       t_mrr_timeout = 20'd100;
+  logic                  mrr_ready, mrr_busy, mr_fatal, rd_start, rd_abort, req_is_read;
 
   rmc_mc_mrw_driver #(.MR_ADDR_W(MR_ADDR_W)) dut (.*);
 

@@ -47,12 +47,38 @@ module rmc_mc_mrw_drain_tb;
   logic                     init_done = 0;
   logic [13:0]              t_mrd = 14'd8;
   logic                     mr_wr_req = 0, mr_wr_ready, mr_wr_require_idle = 0;
-  logic [5:0]               mr_wr_addr = '0, mr_issue_addr;
+  logic [7:0]               mr_wr_addr = '0, mr_issue_addr;
   logic [7:0]               mr_wr_data = '0, mr_issue_data;
   logic [RANK_W-1:0]        mr_wr_rank = '0, mr_issue_rank;
   logic                     mr_wr_busy, mr_wr_done, mr_wr_error, mr_issue_pending, mr_sched_ack = 0;
   logic [NR-1:0]            gate_pwr = '0, gate_mr, rank_idle;
   logic                     dq_drained;
+
+  // MRR side held idle: covered by tb/tests/module_level/mrr
+  logic [1:0]               mr_sched_phase = '0;
+  logic                     mr_issue_is_read, mrr_req = 0, mrr_ready, mrr_busy, mrr_data_valid;
+  logic [7:0]               mrr_req_addr = '0, mrr_data;
+  logic [RANK_W-1:0]        mrr_req_rank = '0, mrr_rank;
+  logic                     mrr_error, mr_fatal, rd_unexpected, dfi_init_start = 0, cfg_ui_hi_first = 0;
+  logic [13:0]              t_mrr = 14'd8;
+  logic [19:0]              t_mrr_timeout = 20'd1000;
+  logic [7:0]               t_rddata_en = 8'd4, t_rddata_cs = 8'd0, t_rddata_cs_len = 8'd0;
+  logic [4:0]               cfg_mrr_lane = '0;
+  logic [3:0]               dfi_rddata_en;
+  logic [3:0][NR-1:0]       dfi_rddata_cs;
+  logic [3:0][63:0]         dfi_rddata = '0;
+  logic [3:0][3:0]          dfi_rddata_valid = '0;
+
+  // MR polling off here: covered by tb/tests/module_level/mr_poll
+  logic [19:0]                poll_interval = '0;
+  logic [7:0]                 cfg_poll_mr_addr = 8'd4;
+  logic [NR-1:0]              cfg_poll_rank_en = '0;
+  logic [7:0]                 cfg_poll_dev_en = '0;
+  logic [7:0][4:0]            cfg_poll_lane = '0;
+  logic                       poll_busy, poll_halted, poll_update;
+  logic [NR-1:0][7:0][7:0]    poll_data;
+  logic [NR-1:0][7:0]         poll_valid, poll_err, poll_mr_addr;
+  logic [RANK_W-1:0]          poll_update_rank;
 
   rmc_mc_top dut (.*);
 
@@ -316,7 +342,7 @@ module rmc_mc_mrw_drain_tb;
       if (mr_random) begin
         if (mr_wr_req && mr_wr_ready_q) mr_wr_req = 0;
         if (!mr_wr_req && !mr_wr_busy && $urandom % 60 == 0) begin
-          mr_wr_req = 1; mr_wr_rank = RANK_W'($urandom); mr_wr_addr = 6'($urandom);
+          mr_wr_req = 1; mr_wr_rank = RANK_W'($urandom); mr_wr_addr = 8'($urandom);
           mr_wr_data = 8'($urandom); mr_wr_require_idle = 1'($urandom);
         end
       end

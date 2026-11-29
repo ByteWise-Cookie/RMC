@@ -39,7 +39,7 @@ module rmc_csr_tb #(
   logic        pready, pslverr, init_kick;
 
   logic              mr_wr_req, mr_wr_ready;
-  logic [5:0]        mr_wr_addr;
+  logic [7:0]        mr_wr_addr;
   logic [7:0]        mr_wr_data;
   logic [RANK_W-1:0] mr_wr_rank;
   logic              mr_wr_require_idle;
@@ -57,7 +57,7 @@ module rmc_csr_tb #(
   logic                                          dq_drained = 1;
   logic                                          drv_ready, drv_busy, drv_done, drv_error, issue_pending;
   logic [RANK_W-1:0]                             req_rank;
-  logic [5:0]                                    req_mr_addr;
+  logic [7:0]                                    req_mr_addr;
   logic [7:0]                                    req_mr_data;
   always @(negedge pclk) gc <= gc + 1'b1;
 
@@ -65,6 +65,7 @@ module rmc_csr_tb #(
   logic       init_busy = 0, init_error = 0;
   logic       init_err_phy_timeout = 0, init_err_phy_lost = 0, init_err_cfg = 0;
   logic [3:0] init_state = '0;
+  logic [19:0] mrr_poll_interval, m_poll = '0;
 
   assign mr_wr_ready = use_stub ? st_ready : drv_ready;
   assign mr_wr_busy  = use_stub ? st_busy  : drv_busy;
@@ -81,12 +82,15 @@ module rmc_csr_tb #(
     .mr_wr_busy(drv_busy), .mr_wr_done(drv_done), .mr_wr_error(drv_error),
     .gate_pwr(gate_pwr), .rank_idle(rank_idle), .dq_drained(dq_drained), .gate_mr(gate_mr),
     .close_req(), .cas_hold(),
+    .t_mrr(14'd4), .t_mrr_timeout(20'd100), .mrr_req(1'b0), .mrr_ready(), .mrr_req_addr(8'h0),
+    .mrr_req_rank(1'b0), .mrr_busy(), .mr_fatal(), .rd_start(), .rd_done(1'b0), .rd_abort(),
+    .req_is_read(),
     .issue_pending(issue_pending), .req_rank(req_rank), .req_mr_addr(req_mr_addr),
     .req_mr_data(req_mr_data), .sched_ack(sched_ack)
   );
 
   // ------------------------------------------------------------------ reference model
-  logic [5:0]        m_saddr = '0, m_paddr_q = '0;
+  logic [7:0]        m_saddr = '0, m_paddr_q = '0;
   logic [7:0]        m_sdata = '0, m_pdata_q = '0;
   logic [RANK_W-1:0] m_srank = '0, m_prank_q = '0;
   logic              m_sridle = 1, m_sverify = 0, m_pridle_q = 0;
@@ -95,7 +99,7 @@ module rmc_csr_tb #(
   logic [LAUNCH-1:0] m_kicks = '0;                       // kick delay line
   logic [SYNC_STAGES-1:0] m_cap = '0, m_alive = '1;      // the two presetn synchroniser stages
   // staging values sampled just before each edge
-  logic [5:0]        m_saddr_pre = '0;
+  logic [7:0]        m_saddr_pre = '0;
   logic [7:0]        m_sdata_pre = '0;
   logic [RANK_W-1:0] m_srank_pre = '0;
   logic              m_sridle_pre = 1;
@@ -105,12 +109,12 @@ module rmc_csr_tb #(
   int n_err_resp = 0, n_ignored_busy = 0, n_verify_rej = 0, n_kick = 0, n_held = 0, n_done_seen = 0;
 
   function automatic logic m_reserved(input int a);
-    return a == R_TRAIN_EN || a == R_SOFT_RESET || a == R_MRR_POLL;
+    return a == R_TRAIN_EN || a == R_SOFT_RESET;
   endfunction
   function automatic logic m_mapped(input int a);
     return a == R_INIT_KICK || a == R_REQ || a == R_ADDR || a == R_DATA || a == R_RANK ||
            a == R_RIDLE || a == R_VERIFY || a == R_BUSY || a == R_DONE || a == R_ERROR ||
-           a == R_INIT_STATUS;
+           a == R_INIT_STATUS || a == R_MRR_POLL;
   endfunction
   function automatic logic m_busy();  return m_pending || mr_wr_busy; endfunction
   function automatic logic m_acc_err();
@@ -126,6 +130,7 @@ module rmc_csr_tb #(
     case (int'(paddr))
       R_INIT_STATUS: return {20'b0, init_state, 2'b0, init_err_cfg, init_err_phy_lost,
                              init_err_phy_timeout, init_error, init_done, init_busy};
+      R_MRR_POLL: return 32'(m_poll);
       R_ADDR:   return 32'(m_saddr);
       R_DATA:   return 32'(m_sdata);
       R_RANK:   return 32'(m_srank);
@@ -149,6 +154,15 @@ module rmc_csr_tb #(
   task automatic model_regs_reset();
     m_saddr = '0; m_sdata = '0; m_srank = '0; m_sridle = 1; m_sverify = 0;
   endtask
+
+  // MRR_POLL_INTERVAL: live register, cleared by mreset only
+  always @(negedge mreset) m_poll = '0;
+  always @(posedge pclk)
+    if (mreset && psel && penable && pwrite && !m_err() && int'(paddr) == R_MRR_POLL) m_poll = pwdata[19:0];
+  always @(negedge pclk) begin
+    #4;
+    if (mrr_poll_interval !== m_poll) fail("mrr_poll_interval output");
+  end
 
   // mreset clears the request side at once
   always @(negedge mreset) begin
@@ -182,7 +196,7 @@ module rmc_csr_tb #(
     if (!cap_pre) model_regs_reset();
     else if (wr) begin
       case (int'(paddr))
-        R_ADDR:   m_saddr   = pwdata[5:0];
+        R_ADDR:   m_saddr   = pwdata[7:0];
         R_DATA:   m_sdata   = pwdata[7:0];
         R_RANK:   m_srank   = pwdata[RANK_W-1:0];
         R_RIDLE:  m_sridle  = pwdata[0];
@@ -235,7 +249,7 @@ module rmc_csr_tb #(
   // mreset, or through an APB reset within a bounded number of edges. The payload registers never
   // change while mr_wr_req is high, APB reset or not.
   logic hold = 0;
-  logic [14+RANK_W:0] hold_payload;
+  logic [16+RANK_W:0] hold_payload;
   int   since_presetn = 1000;          // edges since presetn was last low
   int   low_edges = 0;                 // consecutive edges with presetn low
   always @(negedge mreset)  hold = 0;
@@ -347,7 +361,7 @@ module rmc_csr_tb #(
     expect_status(0, 0, 0);
 
     // 2. read/write, field widths, upper bits ignored
-    wr(R_ADDR, 32'hFFFF_FFFF);  rdx(R_ADDR, 32'h3F);
+    wr(R_ADDR, 32'hFFFF_FFFF);  rdx(R_ADDR, 32'hFF);
     wr(R_DATA, 32'hABCD_12A5);  rdx(R_DATA, 32'hA5);
     wr(R_RANK, 32'hFFFF_FFFF);  rdx(R_RANK, 32'((1 << RANK_W) - 1));
     wr(R_RIDLE, 32'hFFFF_FFFE); rdx(R_RIDLE, 0);
@@ -358,7 +372,7 @@ module rmc_csr_tb #(
     psel = 1; penable = 0; pwrite = 1; paddr = 13'(R_ADDR); pwdata = 32'h15; tick(3);
     expect_true(pslverr === 1'b0, "pslverr in setup");
     psel = 0; tick(1);
-    rdx(R_ADDR, 32'h3F);
+    rdx(R_ADDR, 32'hFF);
 
     // 4. back-to-back transfers with psel held
     xfer(1, R_ADDR, 32'h11, rd, err, 1);
@@ -369,8 +383,16 @@ module rmc_csr_tb #(
     xfer(0, R_ADDR, 0,      rd, err, 0); expect_true(rd == 32'h33 && !err, "b2b write-read");
 
     // 5. errors: reserved, unmapped, unaligned, read-only
-    rdx(R_TRAIN_EN, 0, 1); rdx(R_SOFT_RESET, 0, 1); rdx(R_MRR_POLL, 0, 1);
-    wr(R_TRAIN_EN, 1, 1);  wr(R_SOFT_RESET, 1, 1);  wr(R_MRR_POLL, 1, 1);
+    rdx(R_TRAIN_EN, 0, 1); rdx(R_SOFT_RESET, 0, 1);
+    wr(R_TRAIN_EN, 1, 1);  wr(R_SOFT_RESET, 1, 1);
+    // MRR_POLL_INTERVAL: 20 bits, RW, kept through an APB reset, cleared by mreset
+    rdx(R_MRR_POLL, 0); wr(R_MRR_POLL, 32'hFFF_FFFF); rdx(R_MRR_POLL, 32'hF_FFFF);
+    wr(R_MRR_POLL + 2, 32'h1, 1); rdx(R_MRR_POLL, 32'hF_FFFF);
+    psel = 0; presetn = 0; tick(3); presetn = 1; tick(8);
+    rdx(R_MRR_POLL, 32'hF_FFFF);
+    mreset = 0; tick(2); mreset = 1; tick(8);
+    rdx(R_MRR_POLL, 0);
+    wr(R_ADDR, 32'h33);
     rdx('h0010, 0, 1); rdx('h0200, 0, 1); rdx('h0100, 0, 1); rdx('h1024, 0, 1); rdx('h1FFC, 0, 1);
     wr('h0200, 1, 1);  wr('h1FFC, 1, 1);
     rdx(R_ADDR + 1, 0, 1); rdx(R_ADDR + 2, 0, 1); rdx(R_ADDR + 3, 0, 1);

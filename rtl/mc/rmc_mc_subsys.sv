@@ -21,17 +21,23 @@ module rmc_mc_subsys #(
   parameter int PHASES    = 4,                 // DFI command phases per mclk
   parameter int ROB_IDX_W = 5,
   parameter int SLOT_W    = 6,
-  parameter int MR_ADDR_W = 6,
+  parameter int MR_ADDR_W = 8,
   parameter int MR_DATA_W = 8,
   parameter int TMR_W     = 24,                // INIT timing-value width
   parameter int MR_N      = 16,                // INIT mode-register table depth
   parameter int APB_AW    = 13,
+  parameter int RDV_W     = DQ_W / 8,          // dfi_rddata_valid bits per data word (PHY)
+  parameter int N_DEV     = DQ_W / 4,          // MR-poll result slots per channel
 
   // derived
   localparam int PKT_W    = ROB_IDX_W + SLOT_W + DADDR_W,
   localparam int MRC_W    = $clog2(MR_N + 1),
   localparam int TIMER_W  = 11,                // must match rmc_mc_top
-  localparam int TMRD_W   = 14                 // must match rmc_mc_top
+  localparam int TMRD_W   = 14,                // must match rmc_mc_top
+  localparam int GC_W     = 20,                // must match rmc_mc_top
+  localparam int RDT_W    = 8,                 // must match rmc_mc_top
+  localparam int PH_W     = (PHASES > 1) ? $clog2(PHASES) : 1,
+  localparam int LANE_W   = $clog2(DQ_W)
 )(
   input  logic                    mclk,
   input  logic                    mreset,      // async, active-low
@@ -120,11 +126,52 @@ module rmc_mc_subsys #(
   output logic [N_CH-1:0][MR_DATA_W-1:0]            mr_issue_data,
   input  logic [N_CH-1:0]                           mr_sched_ack,
   output logic [N_CH-1:0][N_RANKS-1:0]              rank_idle,
-  output logic [N_CH-1:0]                           dq_drained
+  output logic [N_CH-1:0]                           dq_drained,
+  input  logic [N_CH-1:0][PH_W-1:0]                 mr_sched_phase,
+  output logic [N_CH-1:0]                           mr_issue_is_read,
+  input  logic [N_CH-1:0]                           mrr_req,
+  output logic [N_CH-1:0]                           mrr_ready,
+  input  logic [N_CH-1:0][MR_ADDR_W-1:0]            mrr_req_addr,
+  input  logic [N_CH-1:0][RANK_W-1:0]               mrr_req_rank,
+  output logic [N_CH-1:0]                           mrr_busy,
+  output logic [N_CH-1:0]                           mrr_data_valid,
+  output logic [N_CH-1:0][7:0]                      mrr_data,
+  output logic [N_CH-1:0][RANK_W-1:0]               mrr_rank,
+  output logic [N_CH-1:0]                           mrr_error,
+  output logic [N_CH-1:0]                           mr_fatal,
+  output logic [N_CH-1:0]                           rd_unexpected,
+  input  logic [TMRD_W-1:0]                         t_mrr,
+  input  logic [GC_W-1:0]                           t_mrr_timeout,
+  input  logic [RDT_W-1:0]                          t_rddata_en,
+  input  logic [RDT_W-1:0]                          t_rddata_cs,
+  input  logic [RDT_W-1:0]                          t_rddata_cs_len,
+  input  logic [N_CH-1:0][LANE_W-1:0]               cfg_mrr_lane,
+  input  logic                                      cfg_ui_hi_first,
+
+  // DFI read data, per channel
+  output logic [N_CH-1:0][PHASES-1:0]               dfi_rddata_en,
+  output logic [N_CH-1:0][PHASES-1:0][N_RANKS-1:0]  dfi_rddata_cs,
+  input  logic [N_CH-1:0][PHASES-1:0][2*DQ_W-1:0]   dfi_rddata,
+  input  logic [N_CH-1:0][PHASES-1:0][RDV_W-1:0]    dfi_rddata_valid,
+
+  // MR polling; the interval comes from the CSR (MRR_POLL_INTERVAL) and is shared by channels
+  input  logic [7:0]                                cfg_poll_mr_addr,
+  input  logic [N_RANKS-1:0]                        cfg_poll_rank_en,
+  input  logic [N_DEV-1:0]                          cfg_poll_dev_en,
+  input  logic [N_CH-1:0][N_DEV-1:0][LANE_W-1:0]    cfg_poll_lane,
+  output logic [N_CH-1:0]                           poll_busy,
+  output logic [N_CH-1:0]                           poll_halted,
+  output logic [N_CH-1:0][N_RANKS-1:0][N_DEV-1:0][7:0] poll_data,
+  output logic [N_CH-1:0][N_RANKS-1:0][N_DEV-1:0]   poll_valid,
+  output logic [N_CH-1:0][N_RANKS-1:0][N_DEV-1:0]   poll_err,
+  output logic [N_CH-1:0][N_RANKS-1:0][7:0]         poll_mr_addr,
+  output logic [N_CH-1:0]                           poll_update,
+  output logic [N_CH-1:0][RANK_W-1:0]               poll_update_rank
 );
 
   logic       init_kick, init_busy, err_cfg, err_phy_timeout, err_phy_lost;
   logic [3:0] init_state;
+  logic [GC_W-1:0] poll_interval;
 
   rmc_csr #( .APB_AW(APB_AW), .MR_ADDR_W(MR_ADDR_W), .MR_DATA_W(MR_DATA_W) ) u_csr (
     .pclk(mclk), .presetn(presetn), .mreset(mreset),
@@ -134,6 +181,7 @@ module rmc_mc_subsys #(
     .init_busy(init_busy), .init_done(init_done), .init_error(init_error),
     .init_err_phy_timeout(err_phy_timeout), .init_err_phy_lost(err_phy_lost),
     .init_err_cfg(err_cfg), .init_state(init_state),
+    .mrr_poll_interval(poll_interval),
     .mr_wr_req(csr_mr_wr_req), .mr_wr_ready(csr_mr_wr_ready), .mr_wr_addr(csr_mr_wr_addr),
     .mr_wr_data(csr_mr_wr_data), .mr_wr_rank(csr_mr_wr_rank),
     .mr_wr_require_idle(csr_mr_wr_require_idle),
@@ -158,7 +206,8 @@ module rmc_mc_subsys #(
 
   for (genvar c = 0; c < N_CH; c++) begin : g_ch
     rmc_mc_top #(
-      .ROB_IDX_W(ROB_IDX_W), .SLOT_W(SLOT_W), .MR_ADDR_W(MR_ADDR_W), .MR_DATA_W(MR_DATA_W)
+      .ROB_IDX_W(ROB_IDX_W), .SLOT_W(SLOT_W), .MR_ADDR_W(MR_ADDR_W), .MR_DATA_W(MR_DATA_W),
+      .PHASES(PHASES), .RDV_W(RDV_W), .N_DEV(N_DEV)
     ) u_mc (
       .mclk(mclk), .mreset(mreset),
       .rd_pkt_valid(rd_pkt_valid[c]), .rd_pkt(rd_pkt[c]), .rd_tcam_ready(rd_tcam_ready[c]),
@@ -174,7 +223,25 @@ module rmc_mc_subsys #(
       .gate_pwr(gate_pwr[c]), .gate_mr(gate_mr[c]),
       .mr_issue_pending(mr_issue_pending[c]), .mr_issue_rank(mr_issue_rank[c]),
       .mr_issue_addr(mr_issue_addr[c]), .mr_issue_data(mr_issue_data[c]),
-      .mr_sched_ack(mr_sched_ack[c]), .rank_idle(rank_idle[c]), .dq_drained(dq_drained[c])
+      .mr_sched_ack(mr_sched_ack[c]), .mr_sched_phase(mr_sched_phase[c]),
+      .mr_issue_is_read(mr_issue_is_read[c]),
+      .mrr_req(mrr_req[c]), .mrr_ready(mrr_ready[c]), .mrr_req_addr(mrr_req_addr[c]),
+      .mrr_req_rank(mrr_req_rank[c]), .mrr_busy(mrr_busy[c]),
+      .mrr_data_valid(mrr_data_valid[c]), .mrr_data(mrr_data[c]), .mrr_rank(mrr_rank[c]),
+      .mrr_error(mrr_error[c]), .mr_fatal(mr_fatal[c]), .rd_unexpected(rd_unexpected[c]),
+      .t_mrr(t_mrr), .t_mrr_timeout(t_mrr_timeout), .t_rddata_en(t_rddata_en),
+      .t_rddata_cs(t_rddata_cs), .t_rddata_cs_len(t_rddata_cs_len),
+      .cfg_mrr_lane(cfg_mrr_lane[c]), .cfg_ui_hi_first(cfg_ui_hi_first),
+      .dfi_init_start(dfi_init_start[c]), .dfi_rddata_en(dfi_rddata_en[c]),
+      .dfi_rddata_cs(dfi_rddata_cs[c]), .dfi_rddata(dfi_rddata[c]),
+      .dfi_rddata_valid(dfi_rddata_valid[c]),
+      .poll_interval(poll_interval), .cfg_poll_mr_addr(cfg_poll_mr_addr),
+      .cfg_poll_rank_en(cfg_poll_rank_en), .cfg_poll_dev_en(cfg_poll_dev_en),
+      .cfg_poll_lane(cfg_poll_lane[c]), .poll_busy(poll_busy[c]), .poll_halted(poll_halted[c]),
+      .poll_data(poll_data[c]), .poll_valid(poll_valid[c]), .poll_err(poll_err[c]),
+      .poll_mr_addr(poll_mr_addr[c]), .poll_update(poll_update[c]),
+      .poll_update_rank(poll_update_rank[c]),
+      .rank_idle(rank_idle[c]), .dq_drained(dq_drained[c])
     );
   end
 
