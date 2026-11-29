@@ -32,9 +32,12 @@
 // turnaround is direction-matched off the bank's head op. The scoreboard t_* come from the per-rank
 // rmc_mc_timing_csr shadow (placeholder defaults; PHY post-training update stubbed).
 //
-// TODO (not here yet): the DQ-bus / maintenance sources now stubbed in the CA-mux, the PHY update
-// interface into the timing shadow, the rank demux + async req/compl FIFO boundary upstream, and
-// the DFI command fabric on the issue side.
+// A per-rank rmc_mc_maint engine drives periodic all-bank refresh: it blocks new ACTs, waits for
+// every bank to drain to idle, then wins the L3 as top priority and runs tRFC.
+//
+// TODO (not here yet): the DQ-bus occupancy source still stubbed in the CA-mux (dq_free = 1), the
+// PHY update interface into the timing shadow, the rank demux + async req/compl FIFO boundary
+// upstream, and the DFI command fabric on the issue side.
 
 import rmc_cfg_pkg::*;
 import rmc_mc_timing_pkg::*;
@@ -177,6 +180,9 @@ module rmc_mc_top #(
       logic [N_BG-1:0]   can_act_bg, can_cas_bg;
       logic              can_act_rank, can_cas_rank, can_rd_rank, can_wr_rank;
       logic [N_BANK-1:0] bank_out_op;                  // per-bank head CAS direction (0=rd, 1=wr)
+      logic [N_BANK-1:0] bank_idle;                    // per-bank precharged/idle (for refresh)
+      logic              maint_pending, maint_done;    // rank refresh engine -> banks
+      logic              maint_req;                     // rank refresh engine -> L3 priority
 
       // per-bank command readiness, collected as [bank-group][lane] for the two-level arb
       logic [N_BG-1:0][N_BANK_PER_BG-1:0] act_rdy, cas_rdy, pre_rdy;
@@ -206,7 +212,8 @@ module rmc_mc_top #(
           .admit_sptr   (out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
           // fold the three timing levels: per-bank (bank_sb) & bank-group & rank. A CAS also needs
           // the direction-matched turnaround (read -> can_rd_rank/tWTR, write -> can_wr_rank/tRTW).
-          .can_act      (sb_can_act & can_act_bg[b / N_BANK_PER_BG] & can_act_rank),
+          // A pending refresh blocks new ACTs so the banks can drain to idle.
+          .can_act      (sb_can_act & can_act_bg[b / N_BANK_PER_BG] & can_act_rank & ~maint_pending),
           .can_cas      (sb_can_cas & can_cas_bg[b / N_BANK_PER_BG] & can_cas_rank
                                     & (bank_out_op[b] ? can_wr_rank : can_rd_rank)),
           .can_pre      (sb_can_pre),
@@ -217,9 +224,11 @@ module rmc_mc_top #(
           .act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
-          .out_op  (bank_out_op[b])
-          // TODO: maintenance (maint_pending/maint_done) and the rest of the issued payload
-          // (out_row/out_idx/out_col/out_sptr) -> DFI command fabric.
+          .out_op  (bank_out_op[b]),
+          .maint_pending(maint_pending),
+          .maint_done   (maint_done),
+          .idle         (bank_idle[b])
+          // TODO: the rest of the issued payload (out_row/out_idx/out_col/out_sptr) -> DFI fabric.
         );
       end
 
@@ -289,9 +298,9 @@ module rmc_mc_top #(
       // bus being free (a prior CAS's data must have drained), so a blocked CAS yields to ACT/PRE
       // rather than stalling the bus. ACT is taken before PRE: opening rows keeps future CAS fed.
       // PRE uses only pick-2's first winner here; pre1 is held (its bank stays pre_rdy next cycle).
-      wire              dq_free     = 1'b1;          // TODO: DQ-bus occupancy tracker (rank sb)
-      wire              maint_req   = 1'b0;          // TODO: maintenance engine request...
-      wire [BANK_W-1:0] maint_bank  = '0;            // ...and its target bank
+      wire              dq_free = 1'b1;              // TODO: DQ-bus occupancy tracker (rank sb)
+      // maint_req comes from the per-rank refresh engine (instanced below); it is all-bank REFab, so
+      // the grant decode drives grant_maint to every bank rather than a one-hot.
 
       wire cas_go = cas_win & dq_free;
       assign sel_maint = maint_req;
@@ -300,10 +309,9 @@ module rmc_mc_top #(
       assign sel_pre   = ~sel_maint & ~sel_cas & ~sel_act & pre0_win;
 
       wire              cmd_valid = sel_maint | sel_cas | sel_act | sel_pre;
-      wire [BANK_W-1:0] cmd_bank  = sel_maint ? maint_bank
-                                  : sel_cas   ? cas_bank
-                                  : sel_act   ? act_bank
-                                  :             pre0_idx;
+      wire [BANK_W-1:0] cmd_bank  = sel_cas ? cas_bank    // maint is all-bank (no single bank)
+                                  : sel_act ? act_bank
+                                  :           pre0_idx;
 
       // grant decode: the picked class drives a one-hot into its target bank; the others stay 0.
       always_comb begin
@@ -311,10 +319,10 @@ module rmc_mc_top #(
         grant_cas   = '0;
         grant_pre   = '0;
         grant_maint = '0;
-        if (sel_act)   grant_act[act_bank]     = 1'b1;
-        if (sel_cas)   grant_cas[cas_bank]     = 1'b1;
-        if (sel_pre)   grant_pre               = pre0_oh;
-        if (sel_maint) grant_maint[maint_bank] = 1'b1;
+        if (sel_act)   grant_act[act_bank] = 1'b1;
+        if (sel_cas)   grant_cas[cas_bank] = 1'b1;
+        if (sel_pre)   grant_pre           = pre0_oh;
+        if (sel_maint) grant_maint         = '1;       // all-bank refresh: grant every bank
       end
 
       // grant_taken: the DFI consumes the driven command this cycle. No command fabric yet, so the
@@ -346,6 +354,17 @@ module rmc_mc_top #(
         .grant_ref_rank(|grant_maint),
         .can_act_rank(can_act_rank), .can_cas_rank(can_cas_rank),
         .can_rd_rank (can_rd_rank),  .can_wr_rank (can_wr_rank)
+      );
+
+      // --- maintenance engine (periodic all-bank refresh) ---
+      // Drives maint_pending/maint_done to the banks and maint_req into the L3 priority. sel_maint
+      // is the grant consume (refresh is top priority, so a request is served the cycle it drains).
+      rmc_mc_maint #( .GC_W(GC_W), .REFI_W(14), .RFC_W(RFC_W) ) u_maint (
+        .clk(mclk), .rst_n(mreset), .gc(gc),
+        .t_refi(tmg[g].t_refi), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
+        .all_banks_idle(&bank_idle),
+        .maint_granted(sel_maint),
+        .maint_req(maint_req), .maint_pending(maint_pending), .maint_done(maint_done)
       );
 
     end
