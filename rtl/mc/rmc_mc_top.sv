@@ -10,8 +10,18 @@
 //
 // Ranks are independent (own banks, own pair), so this is a plain genvar loop over N_RANKS.
 //
+// Mode-register writes: rmc_mc_mrw_driver closes the target rank (close_req -> every bank's
+// maint_pending), waits for rank_idle and for rmc_mc_dq_drain, then presents the MRW.
+// Refresh / RFM use the same per-bank maint_pending through ref_req; a bank in refresh is not IDLE,
+// so an MR write waits for it, and gate_mr keeps a refresh from starting during an MR write.
+//
+// One instance per channel. init_done comes from the single rmc_init (see rmc_mc_subsys): until it
+// is high no bank is granted ACT, CAS, PRE or maintenance and no MR write is accepted. Requests may
+// still queue in the schedulers and banks.
+//
 // TODO (not here yet): rank demux feeding the per-rank intake, the async req/compl FIFO boundary,
-// the bank timing FSMs that drive bank_ready_vector, and the DFI command fabric on the issue side.
+// the command arbiter (grants are tied off), the refresh/RFM engine behind ref_req/ref_done, and
+// the DFI command fabric on the issue side.
 
 import rmc_cfg_pkg::*;
 
@@ -20,6 +30,8 @@ module rmc_mc_top #(
   parameter int ROB_IDX_W = 5,               // CIF rob_index tag width
   parameter int SLOT_W    = 6,               // WD/RD-SRAM slot width
   parameter int QUANTUM   = 8,               // WLRE back-to-back issues before a forced yield
+  parameter int MR_ADDR_W = 6,               // mode-register address width
+  parameter int MR_DATA_W = 8,               // mode-register data width
 
   // derived
   localparam int ADDR_W = DADDR_W,
@@ -27,7 +39,8 @@ module rmc_mc_top #(
   localparam int PKT_W  = META_W + ADDR_W,
   localparam int PTR_W  = (DEPTH > 1) ? $clog2(DEPTH) : 1,
   localparam int GC_W   = 20,                // global cycle counter width (spec block #20)
-  localparam int TIMER_W = 11                // CSR timing-value width
+  localparam int TIMER_W = 11,               // CSR timing-value width
+  localparam int TMRD_W  = 14                // T_MRD width
 )(
   input  logic                 mclk,
   input  logic                 mreset,
@@ -46,7 +59,41 @@ module rmc_mc_top #(
   output logic [N_RANKS-1:0]              out_valid,
   output logic [N_RANKS-1:0]              out_is_read,
   output logic [N_RANKS-1:0][PKT_W-1:0]   out_packet,
-  output logic [N_RANKS-1:0][N_BANK-1:0]  out_bank_vector
+  output logic [N_RANKS-1:0][N_BANK-1:0]  out_bank_vector,
+
+  // DQ occupancy bounds per CAS, in mclk cycles (see rmc_mc_dq_drain; must be upper bounds)
+  input  logic [TIMER_W-1:0]              t_rd_dq,
+  input  logic [TIMER_W-1:0]              t_wr_dq,
+
+  // refresh / RFM engine (not built): per-bank request (held until done) and done pulse
+  input  logic [N_RANKS-1:0][N_BANK-1:0]  ref_req,
+  input  logic [N_RANKS-1:0][N_BANK-1:0]  ref_done,
+
+  // DRAM initialization complete (rmc_init): releases the scheduler grants
+  input  logic                            init_done,
+
+  // runtime mode-register write (to rmc_csr, Power Mgmt; see rmc_mc_mrw_driver)
+  input  logic [TMRD_W-1:0]               t_mrd,
+  input  logic                            mr_wr_req,
+  output logic                            mr_wr_ready,
+  input  logic [MR_ADDR_W-1:0]            mr_wr_addr,
+  input  logic [MR_DATA_W-1:0]            mr_wr_data,
+  input  logic [RANK_W-1:0]               mr_wr_rank,
+  input  logic                            mr_wr_require_idle,
+  output logic                            mr_wr_busy,
+  output logic                            mr_wr_done,
+  output logic                            mr_wr_error,
+  input  logic [N_RANKS-1:0]              gate_pwr,
+  output logic [N_RANKS-1:0]              gate_mr,
+  output logic                            mr_issue_pending,   // command channel not yet agreed
+  output logic [RANK_W-1:0]               mr_issue_rank,
+  output logic [MR_ADDR_W-1:0]            mr_issue_addr,
+  output logic [MR_DATA_W-1:0]            mr_issue_data,
+  input  logic                            mr_sched_ack,
+
+  // drain status
+  output logic [N_RANKS-1:0]              rank_idle,
+  output logic                            dq_drained
 );
 
   // bank admit (one-hot per issued packet) and bank readiness, both per {rank,bank}. The TCAM
@@ -54,12 +101,41 @@ module rmc_mc_top #(
   logic [N_RANKS-1:0][N_BANK-1:0] bank_valid;
   logic [N_RANKS-1:0][N_BANK-1:0] bank_ready_vector;
 
+  // real per-bank DRAM state and CAS events, for the maintenance drain
+  logic [N_RANKS-1:0][N_BANK-1:0] bank_idle;
+  logic [N_RANKS-1:0][N_BANK-1:0] rd_cas, wr_cas;
+  logic [N_RANKS-1:0]             mr_close_req;
+  logic                           cas_hold;
+
   // free-running global cycle counter (spec block #20): the shared time base every per-bank
   // scoreboard compares its absolute deadlines against. Read-only to the banks.
   logic [GC_W-1:0] gc;
   always_ff @(posedge mclk or negedge mreset)
     if (!mreset) gc <= '0;
     else         gc <= gc + GC_W'(1);
+
+  rmc_mc_mrw_driver #(
+    .MR_ADDR_W(MR_ADDR_W), .MR_DATA_W(MR_DATA_W), .GC_W(GC_W), .TMRD_W(TMRD_W)
+  ) u_mrw (
+    .mclk(mclk), .mreset(mreset),
+    .init_done(init_done), .gc(gc), .t_mrd(t_mrd),
+    .mr_wr_req(mr_wr_req), .mr_wr_ready(mr_wr_ready),
+    .mr_wr_addr(mr_wr_addr), .mr_wr_data(mr_wr_data), .mr_wr_rank(mr_wr_rank),
+    .mr_wr_require_idle(mr_wr_require_idle),
+    .mr_wr_busy(mr_wr_busy), .mr_wr_done(mr_wr_done), .mr_wr_error(mr_wr_error),
+    .gate_pwr(gate_pwr), .rank_idle(rank_idle), .dq_drained(dq_drained),
+    .gate_mr(gate_mr), .close_req(mr_close_req), .cas_hold(cas_hold),
+    .issue_pending(mr_issue_pending), .req_rank(mr_issue_rank),
+    .req_mr_addr(mr_issue_addr), .req_mr_data(mr_issue_data),
+    .sched_ack(mr_sched_ack)
+  );
+
+  rmc_mc_dq_drain #( .N_SRC(N_RANKS*N_BANK), .TIMER_W(TIMER_W) ) u_dq_drain (
+    .mclk(mclk), .mreset(mreset),
+    .rd_cas(rd_cas), .wr_cas(wr_cas),
+    .t_rd_dq(t_rd_dq), .t_wr_dq(t_wr_dq),
+    .dq_drained(dq_drained)
+  );
 
   genvar g;
   generate
@@ -121,6 +197,8 @@ module rmc_mc_top #(
         .s_hit(w_s_hit), .s_hit_ptr(w_s_hit_ptr), .s_hit_staging(w_s_hit_staging)
       );
 
+      assign rank_idle[g] = &bank_idle[g];
+
       // only the active half can fire, so mux it onto this rank's issue port
       assign out_valid[g]       = r_valid | w_valid;
       assign out_is_read[g]     = r_valid;
@@ -135,11 +213,24 @@ module rmc_mc_top #(
       for (genvar b = 0; b < N_BANK; b++) begin : g_bank
         // per-bank command grants. TODO: driven by the command arb; tied off until it exists, so
         // the FSM and the scoreboard see the same (idle) events and stay consistent.
+        wire arb_grant_act, arb_grant_cas, arb_grant_pre, arb_grant_maint;
+        assign arb_grant_act   = 1'b0;
+        assign arb_grant_cas   = 1'b0;
+        assign arb_grant_pre   = 1'b0;
+        assign arb_grant_maint = 1'b0;
+
         logic grant_act, grant_cas, grant_pre, grant_maint;
-        assign grant_act   = 1'b0;
-        assign grant_cas   = 1'b0;
-        assign grant_pre   = 1'b0;
-        assign grant_maint = 1'b0;
+        // nothing reaches the DRAM before initialization has completed
+        assign grant_act   = arb_grant_act & init_done;
+        assign grant_cas   = arb_grant_cas & init_done;
+        assign grant_pre   = arb_grant_pre & init_done;
+        // refresh may enter only for its own request, never while an MR write owns the rank
+        // (a bank closed for an MR write is IDLE with maint_pending and must stay IDLE)
+        assign grant_maint = arb_grant_maint & ref_req[g][b] & ~gate_mr[g] & init_done;
+
+        logic bank_out_op;                                   // op of the CAS being granted
+        assign rd_cas[g][b] = grant_cas & ~bank_out_op;
+        assign wr_cas[g][b] = grant_cas &  bank_out_op;
 
         // per-bank timing scoreboard: absolute deadlines vs gc -> can_act/can_cas/can_pre
         logic sb_can_act, sb_can_cas, sb_can_pre;
@@ -168,9 +259,14 @@ module rmc_mc_top #(
           .grant_act    (grant_act),
           .grant_cas    (grant_cas),
           .grant_pre    (grant_pre),
-          .grant_maint  (grant_maint)
-          // TODO: maintenance (maint_pending/maint_done) and the issued ACT/CAS/PRE payload
-          // (out_*) -> DFI command fabric.
+          .grant_maint  (grant_maint),
+          // close the page and hold off ACT for an MR write or a refresh / RFM
+          .maint_pending(mr_close_req[g] | ref_req[g][b]),
+          .maint_done   (ref_done[g][b]),
+          .bank_idle    (bank_idle[g][b]),
+          .cas_hold     (cas_hold),
+          .out_op       (bank_out_op)
+          // TODO: the rest of the issued ACT/CAS/PRE payload (out_*) -> DFI command fabric.
         );
       end
     end
