@@ -2,8 +2,8 @@
 // Mode-register reads through the whole of rmc_mc_top (4 phases): MR driver, read capture, DQ
 // drain tracker, banks and packet schedulers.
 //
-// The testbench stands in for what does not exist: the command arbiter (forces arb_grant_*), the
-// command channel (mr_sched_ack / mr_sched_phase after a random delay), the PHY and DRAM (returns
+// The testbench stands in for what does not exist: column commands and refresh (forces
+// arb_grant_cas / arb_grant_maint), the PHY and DRAM (returns
 // the mode-register burst after a delay, or never) and the refresh engine.
 //
 // Checks: serialisation and handshakes; rank and 8-bit address at issue; value, rank and one result
@@ -12,11 +12,13 @@
 // sticky and blocks CAS for ever; reset in every driver state.
 //
 // Run from the repo root:
-//   iverilog -g2012 -s rmc_mc_mrr_tb -o /tmp/mrr.vvp rtl/rtl_pkg_config/rmc_cfg_pkg.sv \
-//     rtl/utils/rmc_fifo.sv rtl/mc/rmc_mc_wlre.sv rtl/mc/rmc_mc_packet_tcam.sv \
-//     rtl/mc/rmc_mc_bank_sb.sv rtl/mc/rmc_bank.sv rtl/mc/rmc_mc_mrw_driver.sv \
+//   iverilog -g2012 -s rmc_mc_mrr_tb -o /tmp/mrr.vvp rtl/rtl_pkg_config/rmc_cfg_pkg.sv rtl/mc/rmc_cmd_pkg.sv \
+//     rtl/utils/rmc_fifo.sv rtl/mc/rmc_mc_wlre.sv rtl/mc/rmc_mc_packet_tcam.sv rtl/mc/rmc_mc_bank_sb.sv \
+//     rtl/mc/rmc_bank.sv rtl/mc/mc_utils/rmc_mc_wrr_arb.sv rtl/mc/rmc_mc_rank_timing.sv \
+//     rtl/mc/rmc_ddr5_cmd_enc.sv rtl/mc/rmc_dfi_cmd_pack.sv rtl/mc/rmc_mc_mrw_driver.sv \
 //     rtl/mc/rmc_mc_dq_drain.sv rtl/mc/rmc_mrr_extract.sv rtl/mc/rmc_mc_rd_capture.sv \
-//     rtl/mc/rmc_mc_top.sv tb/tests/module_level/mrr/rmc_mc_mrr_tb.sv
+//     rtl/mc/rmc_mc_mr_poll.sv rtl/mc/rmc_mc_top.sv \
+//     tb/tests/module_level/mrr/rmc_mc_mrr_tb.sv
 //   vvp /tmp/mrr.vvp
 
 `timescale 1ns/1ps
@@ -48,8 +50,6 @@ module rmc_mc_mrr_tb;
   logic [7:0]               mr_wr_addr = '0, mr_wr_data = '0, mr_issue_addr, mr_issue_data;
   logic [RANK_W-1:0]        mr_wr_rank = '0, mr_issue_rank;
   logic                     mr_wr_busy, mr_wr_done, mr_wr_error, mr_issue_pending, mr_issue_is_read;
-  logic                     mr_sched_ack = 0;
-  logic [1:0]               mr_sched_phase = '0;
   logic [NR-1:0]            gate_pwr = '0, gate_mr, rank_idle;
   logic                     dq_drained;
   logic                     mrr_req = 0, mrr_ready, mrr_busy, mrr_data_valid, mrr_error, mr_fatal, rd_unexpected;
@@ -75,7 +75,17 @@ module rmc_mc_mrr_tb;
   logic [NR-1:0][7:0]         poll_valid, poll_err, poll_mr_addr;
   logic [RANK_W-1:0]          poll_update_rank;
 
+  // command issue: ACT enabled, with CAS (and refresh) stand-ins forced where noted
+  logic                     cfg_act_enable = 1;
+  logic [10:0]              t_rcd = 3, t_rp = 3, t_ras = 6, t_rtp = 2, t_wr = 8;
+  logic [7:0]               t_rrd_s = 2, t_rrd_l = 3, t_faw = 10, t_ccd_s = 2, t_ccd_l = 3, t_ccd_l_wr = 8,
+                            t_rtw = 4, t_wtr_s = 9, t_wtr_l = 12, t_cs_rr = 3, t_cs_ww = 3,
+                            t_cs_rw = 4, t_cs_wr = 4;
+  logic [3:0][NR-1:0]       dfi_cs;
+  logic [3:0][13:0]         dfi_address;
+
   rmc_mc_top dut (.*);
+  wire mr_sched_ack = dut.mr_on_pins;           // observed: generated inside the core
 
   // ------------------------------------------------------------------ shadows and bank wiring
   logic [PKT_W-1:0] s_pkt [NR][2];
@@ -104,9 +114,7 @@ module rmc_mc_mrr_tb;
       always @* begin ref_req[g][b] = rq[g][b]; ref_done[g][b] = rdn[g][b]; end
       initial begin
         rq[g][b] = 0; rdn[g][b] = 0; ga[g][b] = 0; gca[g][b] = 0; gp[g][b] = 0; gm[g][b] = 0;
-        force dut.g_rank[g].g_bank[b].arb_grant_act   = f_a;
         force dut.g_rank[g].g_bank[b].arb_grant_cas   = f_c;
-        force dut.g_rank[g].g_bank[b].arb_grant_pre   = f_p;
         force dut.g_rank[g].g_bank[b].arb_grant_maint = f_m;
       end
       assign act_rdy[g][b] = dut.g_rank[g].g_bank[b].u_bank.act_rdy;
@@ -256,7 +264,6 @@ module rmc_mc_mrr_tb;
   end
 
   // ------------------------------------------------------------------ command channel, PHY, refresh
-  int   ack_pct = 30;
   int   phy_delay_min = 4, phy_delay_max = 40;
   logic phy_mute = 0;
   int   phy_wait = -1, phy_sent = 0, phy_ptr = 0, phy_rank, phy_addr;
@@ -299,6 +306,7 @@ module rmc_mc_mrr_tb;
     for (int r = 0; r < NR; r++) for (int b = 0; b < NB; b++) begin
       ga[r][b] = 0; gca[r][b] = 0; gp[r][b] = 0; gm[r][b] = 0;
     end
+    cfg_act_enable = arb_on;
     #1;
     for (int r = 0; r < NR; r++) begin
       int start; logic picked;
@@ -310,8 +318,6 @@ module rmc_mc_mrr_tb;
         picked = 1;
         if      (rq[r][b] && int'(bstate[r][b]) == 0) gm[r][b] = 1;
         else if (cas_rdy[r][b]) gca[r][b] = 1;
-        else if (pre_rdy[r][b]) gp[r][b] = 1;
-        else if (act_rdy[r][b]) ga[r][b] = 1;
         else picked = 0;
       end
     end
@@ -322,8 +328,6 @@ module rmc_mc_mrr_tb;
     repeat (n) begin
       @(negedge mclk);
       // command channel: accept after a random delay; the PHY starts from that command
-      mr_sched_ack = mr_issue_pending && (($urandom % 100) < ack_pct);
-      mr_sched_phase = 2'($urandom);
       if (mr_sched_ack && mr_issue_is_read) begin
         make_burst(int'(mr_issue_rank), int'(mr_issue_addr));
         phy_wait = phy_delay_min + $urandom % (phy_delay_max - phy_delay_min + 1);
@@ -358,7 +362,7 @@ module rmc_mc_mrr_tb;
 
   task automatic do_reset();
     mreset = 0; init_done = 0; arb_on = 0; traffic_on = 0; ref_random = 0; mr_wr_req = 0; mrr_req = 0;
-    mr_sched_ack = 0; phy_wait = -1; phy_sent = 0; phy_ptr = 0; phy_mute = 0;
+    phy_wait = -1; phy_sent = 0; phy_ptr = 0; phy_mute = 0;
     for (int p = 0; p < PHASES; p++) s_dv[p] = 0;
     for (int r = 0; r < NR; r++) begin
       s_val[r][0] = 0; s_val[r][1] = 0;
@@ -413,10 +417,10 @@ module rmc_mc_mrr_tb;
     end
     cfg_mrr_lane = '0; cfg_ui_hi_first = 0;
 
-    // 2. backpressure: command channel slow to accept
-    do_reset(); arb_on = 1; ack_pct = 2;
+    // 2. repeated reads (the command channel is the core's own and cannot be slowed)
+    do_reset(); arb_on = 1;
     for (int i = 0; i < 6; i++) begin base = n_rd_res; mrr(i % NR, 8'(100 + i)); wait_result(base, "slow ack"); end
-    ack_pct = 30;
+   
 
     // 3. open pages and a write still on DQ
     do_reset(); arb_on = 1; traffic_on = 1; t_wr_dq = 40; tick(80); traffic_on = 0;
@@ -487,7 +491,7 @@ module rmc_mc_mrr_tb;
       for (int i = 0; i < 7; i++) for (int kind = 0; kind < 2; kind++) begin
         if ((states[i] == M_TMRD && kind == 1) || (states[i] == M_RDATA && kind == 0) ||
             (states[i] == M_FATAL && kind == 0)) continue;
-        do_reset(); arb_on = 1; ack_pct = 10;
+        do_reset(); arb_on = 1;
         if (states[i] == M_FATAL) phy_mute = 1;
         phy_delay_min = 30; phy_delay_max = 30;
         if (states[i] != M_WAITREQ) begin
@@ -496,7 +500,7 @@ module rmc_mc_mrr_tb;
         end
         wait_state(states[i], "reset target");
         if (states[i] == M_RDATA) tick($urandom % 20);
-        do_reset(); arb_on = 1; ack_pct = 30; n_resets++;
+        do_reset(); arb_on = 1; n_resets++;
         base = n_rd_res; mrr(1 % NR, 8'hAA); wait_result(base, "after reset");
       end
     end

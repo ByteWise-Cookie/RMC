@@ -12,8 +12,12 @@
 // next_pre takes the MAX over its writers (a later event pushes the precharge deadline out), done
 // as a modular "keep the later deadline" using the same gc_ge compare.
 //
-//   can_cas/can_act/can_pre = gc_ge(gc, next_*) = (gc - next_*)[MSB] == 0
-// which is gc >= next_* modular, safe across the gc rollover (same trick as TCP sequence numbers).
+//   can_cas/can_act/can_pre = ~pending_* | gc_ge(gc, next_*),  gc_ge(a,b) = (a - b)[MSB] == 0
+// The modular compare is only meaningful while gc is within half its range (2^(GC_W-1) cycles) of
+// the deadline. A deadline that is never rewritten (an idle bank) would otherwise appear to be in
+// the future again after that. So each deadline has a pending bit: set when it is written, cleared
+// as soon as it has been reached, after which the stored value is never compared again.
+// Requires every timing value < 2^(GC_W-1).
 //
 // Inter-bank timing (tCCD, tRRD, tFAW, tWTR, tRTW, bus turnaround) and refresh (tRFC) are NOT here:
 // those are the BG / rank / global scoreboard levels above the per-bank cell.
@@ -49,6 +53,7 @@ module rmc_mc_bank_sb #(
 
   // absolute deadlines (gc value at which the command next becomes legal)
   logic [GC_W-1:0] next_act, next_cas, next_pre;
+  logic            pend_act, pend_cas, pend_pre;   // deadline written and not yet reached
 
   // gc + timing, in GC_W width
   wire [GC_W-1:0] d_rcd = gc + GC_W'(t_rcd);
@@ -69,24 +74,41 @@ module rmc_mc_bank_sb #(
 
   always_ff @(posedge mclk or negedge mreset) begin
     if (!mreset) begin
-      next_act <= '0;                       // gc=0 at reset -> gc_ge true -> idle bank may ACT
+      next_act <= '0;
       next_cas <= '0;
       next_pre <= '0;
+      pend_act <= 1'b0;                     // nothing pending: an idle bank may ACT
+      pend_cas <= 1'b0;
+      pend_pre <= 1'b0;
     end else begin
+      // a reached deadline is retired (a write below, in the same cycle, wins)
+      if (can_act) pend_act <= 1'b0;
+      if (can_cas) pend_cas <= 1'b0;
+      if (can_pre) pend_pre <= 1'b0;
+
       if (grant_act) begin
         next_cas <= d_rcd;                  // tRCD to the first CAS
         next_pre <= d_ras;                  // tRAS before this row can be precharged
+        pend_cas <= 1'b1;
+        pend_pre <= 1'b1;
       end else if (grant_cas) begin
-        // push the precharge deadline out if this CAS needs longer (modular max)
-        if (gc_ge(d_cas_pre, next_pre)) next_pre <= d_cas_pre;
+        // push the precharge deadline out if this CAS needs longer (modular max); a retired
+        // deadline is in the past, so any new one is later
+        if (!pend_pre || gc_ge(d_cas_pre, next_pre)) begin
+          next_pre <= d_cas_pre;
+          pend_pre <= 1'b1;
+        end
       end
 
-      if (grant_pre) next_act <= d_rp;      // tRP before the next ACT
+      if (grant_pre) begin
+        next_act <= d_rp;                   // tRP before the next ACT
+        pend_act <= 1'b1;
+      end
     end
   end
 
-  assign can_cas = gc_ge(gc, next_cas);
-  assign can_act = gc_ge(gc, next_act);
-  assign can_pre = gc_ge(gc, next_pre);
+  assign can_cas = ~pend_cas | gc_ge(gc, next_cas);
+  assign can_act = ~pend_act | gc_ge(gc, next_act);
+  assign can_pre = ~pend_pre | gc_ge(gc, next_pre);
 
 endmodule : rmc_mc_bank_sb

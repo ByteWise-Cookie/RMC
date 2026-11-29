@@ -29,9 +29,27 @@
 // reads only and poll results appear on poll_*. A poll in progress delays a software request by
 // that one transaction.
 //
-// TODO (not here yet): normal READ data capture and completion, rank demux feeding the per-rank intake, the async req/compl FIFO boundary,
-// the command arbiter (grants are tied off), the refresh/RFM engine behind ref_req/ref_done, and
-// the DFI command fabric on the issue side.
+// COMMAND PATH (v1: ACT, PRE, MRW, MRR). One command per mclk for the channel:
+//
+//   cycle N    selection = commit. An MR command pending at the MR driver goes first (mr_take);
+//              otherwise rmc_mc_wrr_arb picks among eligible banks and that bank is granted in the
+//              same cycle (rmc_bank advances on the grant). The rank-timing tracker records the
+//              selected command in this cycle.
+//   cycle N+1  the command is on dfi_cs / dfi_address (encoder -> packer register). Nothing can
+//              stall or cancel it. mr_on_pins is the MR driver's sched_ack.
+//
+// A bank is eligible when its own state and scoreboard allow it (act_rdy / pre_rdy), and for ACT
+// the rank / bank-group tracker (act_ok) and cfg_act_enable; always init_done and not gate_mr.
+// The two timing sources stay separate and are ANDed here.
+//
+// cfg_act_enable has no default. TIE IT LOW until normal column commands exist: rmc_bank only
+// precharges after the queued accesses have been issued, so an opened page could never close, and
+// an MR write or read to that rank would wait for ever. PRE is not affected by it.
+//
+// NOT HERE: READ / WRITE issue and data, REF (arb_grant_cas / arb_grant_maint are tied off; they
+// are also the hooks testbenches force to stand in for the missing logic), so ref_req must be 0 in
+// a real system. Also normal READ data capture and completion, rank demux feeding the per-rank
+// intake, the async req/compl FIFO boundary.
 
 import rmc_cfg_pkg::*;
 
@@ -55,8 +73,8 @@ module rmc_mc_top #(
   localparam int TIMER_W = 11,               // CSR timing-value width
   localparam int TMRD_W  = 14,               // T_MRD width
   localparam int RDT_W   = 8,                // read-data timing input width
-  localparam int PH_W    = (PHASES > 1) ? $clog2(PHASES) : 1,
-  localparam int LANE_W  = $clog2(DQ_W)
+  localparam int LANE_W  = $clog2(DQ_W),
+  localparam int RKT_W   = 8                 // rank / bank-group timing value width
 )(
   input  logic                 mclk,
   input  logic                 mreset,
@@ -101,12 +119,10 @@ module rmc_mc_top #(
   output logic                            mr_wr_error,
   input  logic [N_RANKS-1:0]              gate_pwr,
   output logic [N_RANKS-1:0]              gate_mr,
-  output logic                            mr_issue_pending,   // command channel not yet agreed
+  output logic                            mr_issue_pending,   // the MR command boundary (observation)
   output logic [RANK_W-1:0]               mr_issue_rank,
   output logic [MR_ADDR_W-1:0]            mr_issue_addr,
   output logic [MR_DATA_W-1:0]            mr_issue_data,
-  input  logic                            mr_sched_ack,       // first phase driven this cycle
-  input  logic [PH_W-1:0]                 mr_sched_phase,     // ... on this phase
   output logic                            mr_issue_is_read,   // the pending command is an MRR
 
   // runtime mode-register read (no software interface yet)
@@ -155,8 +171,45 @@ module rmc_mc_top #(
 
   // drain status
   output logic [N_RANKS-1:0]              rank_idle,
-  output logic                            dq_drained
+  output logic                            dq_drained,
+
+  // command issue. See header: cfg_act_enable stays low until column commands exist
+  input  logic                            cfg_act_enable,
+  output logic [PHASES-1:0][N_RANKS-1:0]  dfi_cs,             // active low
+  output logic [PHASES-1:0][13:0]         dfi_address,
+
+  // per-bank timing, mclk cycles between grants (rmc_mc_bank_sb)
+  input  logic [TIMER_W-1:0]              t_rcd,
+  input  logic [TIMER_W-1:0]              t_rp,
+  input  logic [TIMER_W-1:0]              t_ras,
+  input  logic [TIMER_W-1:0]              t_rtp,
+  input  logic [TIMER_W-1:0]              t_wr,
+
+  // rank / bank-group timing, mclk cycles between grants (rmc_mc_rank_timing)
+  input  logic [RKT_W-1:0]                t_rrd_s,
+  input  logic [RKT_W-1:0]                t_rrd_l,
+  input  logic [RKT_W-1:0]                t_faw,
+  input  logic [RKT_W-1:0]                t_ccd_s,
+  input  logic [RKT_W-1:0]                t_ccd_l,
+  input  logic [RKT_W-1:0]                t_ccd_l_wr,
+  input  logic [RKT_W-1:0]                t_rtw,
+  input  logic [RKT_W-1:0]                t_wtr_s,
+  input  logic [RKT_W-1:0]                t_wtr_l,
+  input  logic [RKT_W-1:0]                t_cs_rr,
+  input  logic [RKT_W-1:0]                t_cs_ww,
+  input  logic [RKT_W-1:0]                t_cs_rw,
+  input  logic [RKT_W-1:0]                t_cs_wr
 );
+
+  // ------------------------------------------------------------------ command selection signals
+  localparam int N_TOT = N_RANKS * N_BANK;             // arbiter inputs: index = rank*N_BANK+bank
+  localparam int SEL_W = (N_TOT > 1) ? $clog2(N_TOT) : 1;
+
+  logic [N_TOT-1:0]                 want_act, want_pre, ready_vector, arb_oh;
+  wire  [ROW_W-1:0]                 bank_row [N_TOT];  // row each bank would open
+  logic                             arb_valid, mr_take, bank_take, mr_on_pins;
+  logic [SEL_W-1:0]                 arb_idx;
+  logic [N_RANKS-1:0][N_BG-1:0]     act_ok;
 
   // bank admit (one-hot per issued packet) and bank readiness, both per {rank,bank}. The TCAM
   // issues into a bank via bank_valid; the bank's admit_ready is its can_drain back to the TCAM.
@@ -234,14 +287,14 @@ module rmc_mc_top #(
     .gate_mr(gate_mr), .close_req(mr_close_req), .cas_hold(cas_hold),
     .issue_pending(mr_issue_pending), .req_rank(mr_issue_rank),
     .req_mr_addr(mr_issue_addr), .req_mr_data(mr_issue_data),
-    .sched_ack(mr_sched_ack)
+    .sched_ack(mr_on_pins)
   );
 
   rmc_mc_rd_capture #(
     .PHASES(PHASES), .N_RANKS(N_RANKS), .DQ_W(DQ_W), .RDV_W(RDV_W), .T_W(RDT_W)
   ) u_rd_capture (
     .mclk(mclk), .mreset(mreset), .ptr_clr(dfi_init_start),
-    .start(rd_start), .start_rank(mr_issue_rank), .start_phase(mr_sched_phase),
+    .start(rd_start), .start_rank(mr_issue_rank), .start_phase('0),                       // commands start in phase 0
     .abort(rd_abort), .done(rd_done), .burst(rd_burst),
     .t_rddata_en(t_rddata_en), .t_rddata_cs(t_rddata_cs), .t_rddata_cs_len(t_rddata_cs_len),
     .cfg_lane(cfg_mrr_lane), .cfg_ui_hi_first(cfg_ui_hi_first),
@@ -333,12 +386,20 @@ module rmc_mc_top #(
       // per-bank cells: the issued packet admits into its target bank; the bank's admit_ready is
       // its can_drain back to the TCAM. Packet = {rob_idx, slot, daddr}; daddr = {.., row, col}.
       for (genvar b = 0; b < N_BANK; b++) begin : g_bank
-        // per-bank command grants. TODO: driven by the command arb; tied off until it exists, so
-        // the FSM and the scoreboard see the same (idle) events and stay consistent.
+        // eligibility and grants. CAS and maintenance are not issued yet (tied off)
+        localparam int IDX = g * N_BANK + b;
+        logic              bank_act_rdy, bank_pre_rdy;
+        logic [ROW_W-1:0]  bank_out_row;
+
+        assign want_act[IDX]     = bank_act_rdy & act_ok[g][b / N_BANK_PER_BG] & cfg_act_enable;
+        assign want_pre[IDX]     = bank_pre_rdy;
+        assign ready_vector[IDX] = (want_act[IDX] | want_pre[IDX]) & init_done & ~gate_mr[g];
+        assign bank_row[IDX]     = bank_out_row;
+
         wire arb_grant_act, arb_grant_cas, arb_grant_pre, arb_grant_maint;
-        assign arb_grant_act   = 1'b0;
+        assign arb_grant_act   = arb_oh[IDX] & want_act[IDX] & bank_take;
         assign arb_grant_cas   = 1'b0;
-        assign arb_grant_pre   = 1'b0;
+        assign arb_grant_pre   = arb_oh[IDX] & want_pre[IDX] & bank_take;
         assign arb_grant_maint = 1'b0;
 
         logic grant_act, grant_cas, grant_pre, grant_maint;
@@ -359,10 +420,9 @@ module rmc_mc_top #(
         rmc_mc_bank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_sb (
           .mclk(mclk), .mreset(mreset),
           .gc(gc),
-          // TODO: timing values from the CSR shadow; zero until wired (deadlines = gc, always legal)
-          .t_rcd('0), .t_rp('0), .t_ras('0), .t_rtp('0), .t_wr('0),
+          .t_rcd(t_rcd), .t_rp(t_rp), .t_ras(t_ras), .t_rtp(t_rtp), .t_wr(t_wr),
           .grant_act(grant_act), .grant_cas(grant_cas), .grant_pre(grant_pre),
-          .cas_is_write(~out_is_read[g]),
+          .cas_is_write(bank_out_op),                       // op of the CAS this bank is granted
           .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
         );
 
@@ -387,11 +447,86 @@ module rmc_mc_top #(
           .maint_done   (ref_done[g][b]),
           .bank_idle    (bank_idle[g][b]),
           .cas_hold     (cas_hold),
-          .out_op       (bank_out_op)
-          // TODO: the rest of the issued ACT/CAS/PRE payload (out_*) -> DFI command fabric.
+          .out_op       (bank_out_op),
+          .act_rdy      (bank_act_rdy),
+          .pre_rdy      (bank_pre_rdy),
+          .out_row      (bank_out_row)
+          // not connected until column commands exist: cas_rdy, out_col, out_sptr
         );
       end
     end
   endgenerate
+
+  // ------------------------------------------------------------------ selection (cycle N)
+  // An MR command goes first. It is taken once: while it is in the packer's register the driver
+  // still shows it pending, until the edge on which it sees sched_ack.
+  assign mr_take   = mr_issue_pending & ~mr_on_pins;
+  assign bank_take = arb_valid & ~mr_take;
+
+  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_TOT) ) u_arb (
+    .mclk(mclk), .mreset(mreset),
+    .ready_vector(ready_vector), .prio('0), .grant_taken(bank_take),
+    .grant_valid(arb_valid), .grant_oh(arb_oh), .grant_idx(arb_idx)
+  );
+
+  // the one command of this cycle
+  wire                          sel_valid = mr_take | bank_take;
+  wire [31:0]                   win_bank  = 32'(arb_idx) % N_BANK;
+  rmc_cmd_pkg::cmd_kind_e       sel_kind;
+  logic [RANK_W-1:0]            sel_rank;
+  logic [2:0]                   sel_bg;
+  logic [1:0]                   sel_ba;
+
+  always_comb begin
+    if (mr_take) begin
+      if (mr_issue_is_read) sel_kind = rmc_cmd_pkg::CMD_MRR;
+      else                  sel_kind = rmc_cmd_pkg::CMD_MRW;
+      sel_rank = mr_issue_rank;
+      sel_bg   = '0;
+      sel_ba   = '0;
+    end else begin
+      if (want_act[arb_idx]) sel_kind = rmc_cmd_pkg::CMD_ACT;
+      else                   sel_kind = rmc_cmd_pkg::CMD_PRE;
+      sel_rank = RANK_W'(32'(arb_idx) / N_BANK);
+      sel_bg   = 3'(win_bank / N_BANK_PER_BG);          // bank index = {bg, bank in group}
+      sel_ba   = 2'(win_bank % N_BANK_PER_BG);
+    end
+  end
+
+  // records the committed command itself, so the next cycle's eligibility already includes it
+  rmc_mc_rank_timing #( .N_RANKS(N_RANKS), .N_BG(N_BG), .T_W(RKT_W) ) u_rank_timing (
+    .mclk(mclk), .mreset(mreset),
+    .grant_valid(sel_valid), .grant_kind(sel_kind), .grant_rank(sel_rank),
+    .grant_bg(BG_W'(sel_bg)),
+    .t_rrd_s(t_rrd_s), .t_rrd_l(t_rrd_l), .t_faw(t_faw), .t_ccd_s(t_ccd_s), .t_ccd_l(t_ccd_l),
+    .t_ccd_l_wr(t_ccd_l_wr), .t_rtw(t_rtw), .t_wtr_s(t_wtr_s), .t_wtr_l(t_wtr_l),
+    .t_cs_rr(t_cs_rr), .t_cs_ww(t_cs_ww), .t_cs_rw(t_cs_rw), .t_cs_wr(t_cs_wr),
+    .act_ok(act_ok), .rd_ok(), .wr_ok()
+  );
+
+  // ------------------------------------------------------------------ encode, pack (-> cycle N+1)
+  logic              enc_valid, enc_two_cycle;
+  logic [RANK_W-1:0] enc_rank;
+  logic [13:0]       enc_ca0, enc_ca1;
+
+  rmc_ddr5_cmd_enc #( .RANK_W(RANK_W), .ROW_W(ROW_W), .COL_W(COL_W) ) u_enc (
+    .cmd_valid(sel_valid), .cmd_kind(sel_kind), .cmd_rank(sel_rank), .cmd_bg(sel_bg), .cmd_ba(sel_ba),
+    .cmd_row(bank_row[arb_idx]), .cmd_col('0),
+    .cmd_mra(8'(mr_issue_addr)), .cmd_mr_data(8'(mr_issue_data)),
+    .enc_valid(enc_valid), .enc_unsupported(), .enc_two_cycle(enc_two_cycle),
+    .enc_rank(enc_rank), .enc_ca0(enc_ca0), .enc_ca1(enc_ca1)
+  );
+
+  rmc_dfi_cmd_pack #( .PHASES(PHASES), .N_RANKS(N_RANKS) ) u_pack (
+    .mclk(mclk), .mreset(mreset),
+    .in_valid(enc_valid), .in_two_word(enc_two_cycle), .in_rank(enc_rank),
+    .in_ca0(enc_ca0), .in_ca1(enc_ca1),
+    .dfi_cs(dfi_cs), .dfi_address(dfi_address), .out_valid(), .out_phase()
+  );
+
+  always_ff @(posedge mclk or negedge mreset) begin
+    if (!mreset) mr_on_pins <= 1'b0;
+    else         mr_on_pins <= mr_take;
+  end
 
 endmodule : rmc_mc_top

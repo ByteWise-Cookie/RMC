@@ -1,17 +1,20 @@
 // rmc_mc_subsys_tb.sv
 // INIT integration: APB kick -> rmc_init -> APB status, and the scheduler grant gate in every
-// channel's core. The testbench stands in for the command arbiter: it forces each bank's tied-off
-// arb_grant_* to "grant whatever is ready" for the whole run, including before and during
-// initialization, so only the init_done gate can stop a command.
+// channel's core. ACT and PRE come from each core's arbiter. The testbench forces the tied-off
+// CAS and maintenance hooks to "grant whatever is ready" for the whole run, including before and
+// during initialization, so only the init_done gate can stop a command. Also checks that the DFI
+// command pins belong to rmc_init until init_done and to the cores afterwards.
 //
 // The CK-level DFI sequence itself is checked by tb/tests/module_level/init.
 //
 // Run from the repo root:
-//   iverilog -g2012 -s rmc_mc_subsys_tb -o /tmp/subsys.vvp rtl/rtl_pkg_config/rmc_cfg_pkg.sv \
-//     rtl/utils/rmc_fifo.sv rtl/csr_config/rmc_csr.sv rtl/mc/rmc_mc_wlre.sv \
-//     rtl/mc/rmc_mc_packet_tcam.sv rtl/mc/rmc_mc_bank_sb.sv rtl/mc/rmc_bank.sv \
-//     rtl/mc/rmc_mc_mrw_driver.sv rtl/mc/rmc_mc_dq_drain.sv rtl/mc/rmc_init_cmd.sv \
-//     rtl/mc/rmc_init.sv rtl/mc/rmc_mc_top.sv rtl/mc/rmc_mc_subsys.sv \
+//   iverilog -g2012 -s rmc_mc_subsys_tb -o /tmp/subsys.vvp rtl/rtl_pkg_config/rmc_cfg_pkg.sv rtl/mc/rmc_cmd_pkg.sv \
+//     rtl/utils/rmc_fifo.sv rtl/mc/rmc_mc_wlre.sv rtl/mc/rmc_mc_packet_tcam.sv rtl/mc/rmc_mc_bank_sb.sv \
+//     rtl/mc/rmc_bank.sv rtl/mc/mc_utils/rmc_mc_wrr_arb.sv rtl/mc/rmc_mc_rank_timing.sv \
+//     rtl/mc/rmc_ddr5_cmd_enc.sv rtl/mc/rmc_dfi_cmd_pack.sv rtl/mc/rmc_mc_mrw_driver.sv \
+//     rtl/mc/rmc_mc_dq_drain.sv rtl/mc/rmc_mrr_extract.sv rtl/mc/rmc_mc_rd_capture.sv \
+//     rtl/mc/rmc_mc_mr_poll.sv rtl/mc/rmc_mc_top.sv \
+//     rtl/csr_config/rmc_csr.sv rtl/mc/rmc_init_cmd.sv rtl/mc/rmc_init.sv rtl/mc/rmc_mc_subsys.sv \
 //     tb/tests/module_level/subsys/rmc_mc_subsys_tb.sv
 //   vvp /tmp/subsys.vvp
 
@@ -59,10 +62,9 @@ module rmc_mc_subsys_tb;
   logic [NC-1:0][7:0]         mr_wr_data = '0, mr_issue_data;
   logic [NC-1:0][RANK_W-1:0]  mr_wr_rank = '0, mr_issue_rank;
   logic [NC-1:0][NR-1:0]      gate_pwr = '0, gate_mr, rank_idle;
-  logic [NC-1:0]              mr_issue_pending, mr_sched_ack = '0, dq_drained;
+  logic [NC-1:0]              mr_issue_pending, dq_drained;
 
   // MRR side held idle: covered by tb/tests/module_level/mrr
-  logic [NC-1:0][1:0]         mr_sched_phase = '0;
   logic [NC-1:0]              mr_issue_is_read, mrr_req = '0, mrr_ready, mrr_busy, mrr_data_valid;
   logic [NC-1:0][7:0]         mrr_req_addr = '0, mrr_data;
   logic [NC-1:0][RANK_W-1:0]  mrr_req_rank = '0, mrr_rank;
@@ -86,6 +88,13 @@ module rmc_mc_subsys_tb;
   logic [NC-1:0][NR-1:0][7:0][7:0]  poll_data;
   logic [NC-1:0][NR-1:0][7:0]       poll_valid, poll_err, poll_mr_addr;
   logic [NC-1:0][RANK_W-1:0]        poll_update_rank;
+
+  // command issue: ACT enabled, with CAS (and refresh) stand-ins forced where noted
+  logic                     cfg_act_enable = 1;
+  logic [10:0]              t_rcd = 3, t_rp = 3, t_ras = 6, t_rtp = 2, t_wr = 8;
+  logic [7:0]               t_rrd_s = 2, t_rrd_l = 3, t_faw = 10, t_ccd_s = 2, t_ccd_l = 3, t_ccd_l_wr = 8,
+                            t_rtw = 4, t_wtr_s = 9, t_wtr_l = 12, t_cs_rr = 3, t_cs_ww = 3,
+                            t_cs_rw = 4, t_cs_wr = 4;
 
   rmc_mc_subsys dut (.*);
 
@@ -113,9 +122,7 @@ module rmc_mc_subsys_tb;
       for (genvar b = 0; b < NB; b++) begin : w_b
         logic f_act = 0, f_cas = 0, f_pre = 0, f_maint = 0;
         initial begin
-          force dut.g_ch[c].u_mc.g_rank[r].g_bank[b].arb_grant_act   = f_act;
           force dut.g_ch[c].u_mc.g_rank[r].g_bank[b].arb_grant_cas   = f_cas;
-          force dut.g_ch[c].u_mc.g_rank[r].g_bank[b].arb_grant_pre   = f_pre;
           force dut.g_ch[c].u_mc.g_rank[r].g_bank[b].arb_grant_maint = f_maint;
         end
         always @(negedge mclk) begin
@@ -139,6 +146,21 @@ module rmc_mc_subsys_tb;
             if (dut.g_ch[c].u_mc.g_rank[r].g_bank[b].grant_pre) n_pre[c]++;
           end
         end
+      end
+    end
+  end
+
+  // pin ownership
+  int n_core_cmd = 0;
+  always @(negedge mclk) begin
+    #3;
+    if (mreset) begin
+      if (!init_done) begin
+        if (dfi_cs !== dut.init_cs || dfi_address !== dut.init_addr) fail("pins not INIT's before init_done");
+        if (dut.core_cs !== '1) fail("core drives a command before init_done");
+      end else begin
+        if (dfi_cs !== dut.core_cs || dfi_address !== dut.core_addr) fail("pins not the cores' after init_done");
+        if (dut.core_cs !== '1) n_core_cmd++;
       end
     end
   end
@@ -218,6 +240,7 @@ module rmc_mc_subsys_tb;
       expect_true(n_act[c] == 2*NR && n_cas[c] == 2*NR,
                   $sformatf("channel %0d after release: %0d ACT %0d CAS", c, n_act[c], n_cas[c]));
     expect_true(early_grant == 0, "grant or bank activity before init_done");
+    expect_true(n_core_cmd > 0, "no runtime command reached the pins");
 
     // 2. PHY never completes: error visible over APB, scheduler never released
     do_reset();

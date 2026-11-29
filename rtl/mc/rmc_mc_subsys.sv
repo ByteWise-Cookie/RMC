@@ -3,12 +3,18 @@
 // channels, and one MC core (rmc_mc_top) per channel.
 //
 // INIT wiring: CSR INIT_KICK -> rmc_init; rmc_init status -> CSR INIT_STATUS; rmc_init.init_done
-// -> every core, where it gates all command grants. While init_done is low the DFI command pins
-// belong to rmc_init.
+// -> every core, where it gates all command grants.
+//
+// DFI COMMAND PINS: per channel, a two-input mux selected by init_done: rmc_init's CS / CA until
+// initialization has completed, the channel core's afterwards. init_done is a one-way flop, both
+// sides drive deselect when it rises, and a core cannot select a command before it. reset_n,
+// init_start, 2n_mode and the clock / ratio pins stay with rmc_init. PHASES must be 4.
+//
+// COMMANDS FROM THE CORES (v1): ACT, PRE, MRW, MRR. See rmc_mc_top, in particular cfg_act_enable.
 //
 // NOT HERE (integration still needed):
-//   - the DFI mux and command path from the cores: only rmc_init drives dfi_* below
-//   - the source of the INIT timing values and mode-register table (ports; no registers yet)
+//   - READ / WRITE and REF issue, write data, normal read data
+//   - the source of the timing values and mode-register table (ports; no registers yet)
 //   - the CSR's runtime MR-write request has no channel select, so it is brought out (csr_mr_*)
 //     and not connected to any core's mr_* ports
 //
@@ -36,7 +42,7 @@ module rmc_mc_subsys #(
   localparam int TMRD_W   = 14,                // must match rmc_mc_top
   localparam int GC_W     = 20,                // must match rmc_mc_top
   localparam int RDT_W    = 8,                 // must match rmc_mc_top
-  localparam int PH_W     = (PHASES > 1) ? $clog2(PHASES) : 1,
+  localparam int TIMER_RK = 8,                 // rank timing value width, must match rmc_mc_top
   localparam int LANE_W   = $clog2(DQ_W)
 )(
   input  logic                    mclk,
@@ -71,7 +77,7 @@ module rmc_mc_subsys #(
   output logic                    init_done,
   output logic                    init_error,
 
-  // DFI initialization / command pins, per channel (driven by rmc_init only)
+  // DFI initialization / command pins, per channel (dfi_cs / dfi_address: INIT, then the core)
   output logic [N_CH-1:0]                              dfi_init_start,
   input  logic [N_CH-1:0]                              dfi_init_complete,
   output logic [N_CH-1:0][N_RANKS-1:0]                 dfi_reset_n,
@@ -124,10 +130,8 @@ module rmc_mc_subsys #(
   output logic [N_CH-1:0][RANK_W-1:0]               mr_issue_rank,
   output logic [N_CH-1:0][MR_ADDR_W-1:0]            mr_issue_addr,
   output logic [N_CH-1:0][MR_DATA_W-1:0]            mr_issue_data,
-  input  logic [N_CH-1:0]                           mr_sched_ack,
   output logic [N_CH-1:0][N_RANKS-1:0]              rank_idle,
   output logic [N_CH-1:0]                           dq_drained,
-  input  logic [N_CH-1:0][PH_W-1:0]                 mr_sched_phase,
   output logic [N_CH-1:0]                           mr_issue_is_read,
   input  logic [N_CH-1:0]                           mrr_req,
   output logic [N_CH-1:0]                           mrr_ready,
@@ -166,12 +170,36 @@ module rmc_mc_subsys #(
   output logic [N_CH-1:0][N_RANKS-1:0][N_DEV-1:0]   poll_err,
   output logic [N_CH-1:0][N_RANKS-1:0][7:0]         poll_mr_addr,
   output logic [N_CH-1:0]                           poll_update,
-  output logic [N_CH-1:0][RANK_W-1:0]               poll_update_rank
+  output logic [N_CH-1:0][RANK_W-1:0]               poll_update_rank,
+
+  // command issue and timing, shared by the channels (see rmc_mc_top)
+  input  logic                                      cfg_act_enable,
+  input  logic [TIMER_W-1:0]                        t_rcd,
+  input  logic [TIMER_W-1:0]                        t_rp,
+  input  logic [TIMER_W-1:0]                        t_ras,
+  input  logic [TIMER_W-1:0]                        t_rtp,
+  input  logic [TIMER_W-1:0]                        t_wr,
+  input  logic [TIMER_RK-1:0]                       t_rrd_s,
+  input  logic [TIMER_RK-1:0]                       t_rrd_l,
+  input  logic [TIMER_RK-1:0]                       t_faw,
+  input  logic [TIMER_RK-1:0]                       t_ccd_s,
+  input  logic [TIMER_RK-1:0]                       t_ccd_l,
+  input  logic [TIMER_RK-1:0]                       t_ccd_l_wr,
+  input  logic [TIMER_RK-1:0]                       t_rtw,
+  input  logic [TIMER_RK-1:0]                       t_wtr_s,
+  input  logic [TIMER_RK-1:0]                       t_wtr_l,
+  input  logic [TIMER_RK-1:0]                       t_cs_rr,
+  input  logic [TIMER_RK-1:0]                       t_cs_ww,
+  input  logic [TIMER_RK-1:0]                       t_cs_rw,
+  input  logic [TIMER_RK-1:0]                       t_cs_wr
 );
 
   logic       init_kick, init_busy, err_cfg, err_phy_timeout, err_phy_lost;
   logic [3:0] init_state;
   logic [GC_W-1:0] poll_interval;
+
+  logic [N_CH-1:0][PHASES-1:0][N_RANKS-1:0] init_cs,   core_cs;
+  logic [N_CH-1:0][PHASES-1:0][13:0]        init_addr, core_addr;
 
   rmc_csr #( .APB_AW(APB_AW), .MR_ADDR_W(MR_ADDR_W), .MR_DATA_W(MR_DATA_W) ) u_csr (
     .pclk(mclk), .presetn(presetn), .mreset(mreset),
@@ -199,7 +227,7 @@ module rmc_mc_subsys #(
     .err_cfg(err_cfg), .err_phy_timeout(err_phy_timeout), .err_phy_lost(err_phy_lost),
     .init_state(init_state),
     .dfi_init_start(dfi_init_start), .dfi_init_complete(dfi_init_complete),
-    .dfi_reset_n(dfi_reset_n), .dfi_cs(dfi_cs), .dfi_address(dfi_address),
+    .dfi_reset_n(dfi_reset_n), .dfi_cs(init_cs), .dfi_address(init_addr),
     .dfi_2n_mode(dfi_2n_mode), .dfi_dram_clk_disable(dfi_dram_clk_disable),
     .dfi_cmd_freq_ratio(dfi_cmd_freq_ratio), .dfi_data_freq_ratio(dfi_data_freq_ratio)
   );
@@ -223,7 +251,6 @@ module rmc_mc_subsys #(
       .gate_pwr(gate_pwr[c]), .gate_mr(gate_mr[c]),
       .mr_issue_pending(mr_issue_pending[c]), .mr_issue_rank(mr_issue_rank[c]),
       .mr_issue_addr(mr_issue_addr[c]), .mr_issue_data(mr_issue_data[c]),
-      .mr_sched_ack(mr_sched_ack[c]), .mr_sched_phase(mr_sched_phase[c]),
       .mr_issue_is_read(mr_issue_is_read[c]),
       .mrr_req(mrr_req[c]), .mrr_ready(mrr_ready[c]), .mrr_req_addr(mrr_req_addr[c]),
       .mrr_req_rank(mrr_req_rank[c]), .mrr_busy(mrr_busy[c]),
@@ -241,8 +268,17 @@ module rmc_mc_subsys #(
       .poll_data(poll_data[c]), .poll_valid(poll_valid[c]), .poll_err(poll_err[c]),
       .poll_mr_addr(poll_mr_addr[c]), .poll_update(poll_update[c]),
       .poll_update_rank(poll_update_rank[c]),
+      .cfg_act_enable(cfg_act_enable), .dfi_cs(core_cs[c]), .dfi_address(core_addr[c]),
+      .t_rcd(t_rcd), .t_rp(t_rp), .t_ras(t_ras), .t_rtp(t_rtp), .t_wr(t_wr),
+      .t_rrd_s(t_rrd_s), .t_rrd_l(t_rrd_l), .t_faw(t_faw), .t_ccd_s(t_ccd_s), .t_ccd_l(t_ccd_l),
+      .t_ccd_l_wr(t_ccd_l_wr), .t_rtw(t_rtw), .t_wtr_s(t_wtr_s), .t_wtr_l(t_wtr_l),
+      .t_cs_rr(t_cs_rr), .t_cs_ww(t_cs_ww), .t_cs_rw(t_cs_rw), .t_cs_wr(t_cs_wr),
       .rank_idle(rank_idle[c]), .dq_drained(dq_drained[c])
     );
+
+    // INIT owns the command pins until it has finished
+    assign dfi_cs[c]      = init_done ? core_cs[c]   : init_cs[c];
+    assign dfi_address[c] = init_done ? core_addr[c] : init_addr[c];
   end
 
 endmodule : rmc_mc_subsys

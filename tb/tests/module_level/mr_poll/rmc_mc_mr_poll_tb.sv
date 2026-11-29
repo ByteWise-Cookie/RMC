@@ -10,7 +10,9 @@
 //     rtl/utils/rmc_fifo.sv rtl/mc/rmc_mc_wlre.sv rtl/mc/rmc_mc_packet_tcam.sv \
 //     rtl/mc/rmc_mc_bank_sb.sv rtl/mc/rmc_bank.sv rtl/mc/rmc_mc_mrw_driver.sv \
 //     rtl/mc/rmc_mc_dq_drain.sv rtl/mc/rmc_mrr_extract.sv rtl/mc/rmc_mc_rd_capture.sv \
-//     rtl/mc/rmc_mc_mr_poll.sv rtl/mc/rmc_mc_top.sv tb/tests/module_level/mr_poll/rmc_mc_mr_poll_tb.sv
+//     rtl/mc/rmc_mc_mr_poll.sv rtl/mc/rmc_cmd_pkg.sv rtl/mc/mc_utils/rmc_mc_wrr_arb.sv \
+//     rtl/mc/rmc_mc_rank_timing.sv rtl/mc/rmc_ddr5_cmd_enc.sv rtl/mc/rmc_dfi_cmd_pack.sv \
+//     rtl/mc/rmc_mc_top.sv tb/tests/module_level/mr_poll/rmc_mc_mr_poll_tb.sv
 //   vvp /tmp/poll.vvp
 
 `timescale 1ns/1ps
@@ -42,8 +44,6 @@ module rmc_mc_mr_poll_tb;
   logic [7:0]               mr_wr_addr = '0, mr_wr_data = '0, mr_issue_addr, mr_issue_data;
   logic [RANK_W-1:0]        mr_wr_rank = '0, mr_issue_rank;
   logic                     mr_wr_busy, mr_wr_done, mr_wr_error, mr_issue_pending, mr_issue_is_read;
-  logic                     mr_sched_ack = 0;
-  logic [1:0]               mr_sched_phase = '0;
   logic [NR-1:0]            gate_pwr = '0, gate_mr, rank_idle;
   logic                     dq_drained;
   logic                     mrr_req = 0, mrr_ready, mrr_busy, mrr_data_valid, mrr_error, mr_fatal, rd_unexpected;
@@ -68,7 +68,17 @@ module rmc_mc_mr_poll_tb;
   logic [NR-1:0][7:0]         poll_valid, poll_err, poll_mr_addr;
   logic [RANK_W-1:0]          poll_update_rank;
 
+  // command issue: ACT enabled, with CAS (and refresh) stand-ins forced where noted
+  logic                     cfg_act_enable = 1;
+  logic [10:0]              t_rcd = 3, t_rp = 3, t_ras = 6, t_rtp = 2, t_wr = 8;
+  logic [7:0]               t_rrd_s = 2, t_rrd_l = 3, t_faw = 10, t_ccd_s = 2, t_ccd_l = 3, t_ccd_l_wr = 8,
+                            t_rtw = 4, t_wtr_s = 9, t_wtr_l = 12, t_cs_rr = 3, t_cs_ww = 3,
+                            t_cs_rw = 4, t_cs_wr = 4;
+  logic [3:0][NR-1:0]       dfi_cs;
+  logic [3:0][13:0]         dfi_address;
+
   rmc_mc_top dut (.*);
+  wire mr_sched_ack = dut.mr_on_pins;           // observed: generated inside the core
 
   function automatic int lane_of(input int d); return (d < 4) ? d * 8 : (d - 4) * 8 + 1; endfunction
   initial for (int d = 0; d < 8; d++) cfg_poll_lane[d] = 5'(lane_of(d));
@@ -100,9 +110,7 @@ module rmc_mc_mr_poll_tb;
       always @* begin ref_req[g][b] = rq[g][b]; ref_done[g][b] = rdn[g][b]; end
       initial begin
         rq[g][b] = 0; rdn[g][b] = 0; ga[g][b] = 0; gca[g][b] = 0; gp[g][b] = 0; gm[g][b] = 0;
-        force dut.g_rank[g].g_bank[b].arb_grant_act   = f_a;
         force dut.g_rank[g].g_bank[b].arb_grant_cas   = f_c;
-        force dut.g_rank[g].g_bank[b].arb_grant_pre   = f_p;
         force dut.g_rank[g].g_bank[b].arb_grant_maint = f_m;
       end
       assign act_rdy[g][b] = dut.g_rank[g].g_bank[b].u_bank.act_rdy;
@@ -270,7 +278,6 @@ module rmc_mc_mr_poll_tb;
   end
 
   // ------------------------------------------------------------------ command channel, PHY, refresh
-  int   ack_pct = 30;
   int   phy_delay_min = 4, phy_delay_max = 40;
   logic phy_mute = 0;
   int   phy_wait = -1, phy_sent = 0, phy_ptr = 0, phy_rank, phy_addr;
@@ -316,6 +323,7 @@ module rmc_mc_mr_poll_tb;
     for (int r = 0; r < NR; r++) for (int b = 0; b < NB; b++) begin
       ga[r][b] = 0; gca[r][b] = 0; gp[r][b] = 0; gm[r][b] = 0;
     end
+    cfg_act_enable = arb_on;
     #1;
     for (int r = 0; r < NR; r++) begin
       int start; logic picked;
@@ -327,8 +335,6 @@ module rmc_mc_mr_poll_tb;
         picked = 1;
         if      (rq[r][b] && int'(bstate[r][b]) == 0) gm[r][b] = 1;
         else if (cas_rdy[r][b]) gca[r][b] = 1;
-        else if (pre_rdy[r][b]) gp[r][b] = 1;
-        else if (act_rdy[r][b]) ga[r][b] = 1;
         else picked = 0;
       end
     end
@@ -339,8 +345,6 @@ module rmc_mc_mr_poll_tb;
     repeat (n) begin
       @(negedge mclk);
       // command channel: accept after a random delay; the PHY starts from that command
-      mr_sched_ack = mr_issue_pending && (($urandom % 100) < ack_pct);
-      mr_sched_phase = 2'($urandom);
       if (mr_sched_ack && mr_issue_is_read) begin
         make_burst(int'(mr_issue_rank), int'(mr_issue_addr));
         phy_wait = phy_delay_min + $urandom % (phy_delay_max - phy_delay_min + 1);
@@ -375,7 +379,7 @@ module rmc_mc_mr_poll_tb;
 
   task automatic do_reset();
     mreset = 0; init_done = 0; arb_on = 0; traffic_on = 0; ref_random = 0; mr_wr_req = 0; mrr_req = 0;
-    mr_sched_ack = 0; phy_wait = -1; phy_sent = 0; phy_ptr = 0; phy_mute = 0;
+    phy_wait = -1; phy_sent = 0; phy_ptr = 0; phy_mute = 0;
     for (int p = 0; p < PHASES; p++) s_dv[p] = 0;
     for (int r = 0; r < NR; r++) begin
       s_val[r][0] = 0; s_val[r][1] = 0;
@@ -421,7 +425,7 @@ module rmc_mc_mr_poll_tb;
   endtask
 
   task automatic boot(input int interval);
-    do_reset(); arb_on = 1; ack_pct = 40; phy_delay_min = 4; phy_delay_max = 30;
+    do_reset(); arb_on = 1; phy_delay_min = 4; phy_delay_max = 30;
     cfg_poll_mr_addr = 8'd4; cfg_poll_rank_en = '1; cfg_poll_dev_en = '1; cfg_mrr_lane = '0;
     poll_interval = 20'(interval);
   endtask
@@ -460,7 +464,7 @@ module rmc_mc_mr_poll_tb;
     if (NR > 1) expect_true(pv[0] == 0, "disabled rank untouched");
 
     // 4. backpressure: slow command channel, slow data, interval shorter than a round
-    boot(5); ack_pct = 3; phy_delay_min = 80; phy_delay_max = 100;
+    boot(5); phy_delay_min = 80; phy_delay_max = 100;
     wait_updates(8, "backpressure");
 
     // 5. a badly formed lane: error on that slot only, old value kept
@@ -500,7 +504,7 @@ module rmc_mc_mr_poll_tb;
 
     // 8. disable while waiting, requesting and mid-read
     for (int i = 0; i < 12; i++) begin
-      boot(40); phy_delay_min = 30; phy_delay_max = 40; ack_pct = 15;
+      boot(40); phy_delay_min = 30; phy_delay_max = 40;
       tick(35 + $urandom % 80);
       case (i % 3)
         0: poll_interval = '0;
@@ -534,7 +538,7 @@ module rmc_mc_mr_poll_tb;
 
     // 10. reset at every phase of a poll read
     for (int i = 0; i < 60; i++) begin
-      boot(30); ack_pct = 20; phy_delay_min = 10; phy_delay_max = 40;
+      boot(30); phy_delay_min = 10; phy_delay_max = 40;
       tick(25 + i * 3);
       do_reset(); n_resets++;
       poll_interval = 20'd30; arb_on = 1;

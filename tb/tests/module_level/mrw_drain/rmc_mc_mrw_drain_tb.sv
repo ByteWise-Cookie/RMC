@@ -3,8 +3,8 @@
 // ranks, the MR write driver and the DQ drain tracker.
 //
 // The testbench stands in for the blocks that do not exist yet: the command arbiter (it forces the
-// tied-off arb_grant_* signals, one command per rank per cycle, only when the bank says it is
-// ready), the refresh engine (ref_req / ref_done) and the command channel (mr_sched_ack).
+// tied-off arb_grant_cas / arb_grant_maint hooks, only when the bank says it is ready) and the
+// refresh engine (ref_req / ref_done). ACT, PRE and the MR commands are issued by the core itself.
 //
 // It keeps its own model of every bank's page and of how long the DQ bus is busy, and checks:
 //   - an MR write passes its gate and is issued only with every bank of the rank closed and no
@@ -17,10 +17,13 @@
 // Packets use distinct addresses, so the TCAM's same-line ordering is not exercised here.
 //
 // Run from the repo root:
-//   iverilog -g2012 -s rmc_mc_mrw_drain_tb -o /tmp/drain.vvp rtl/rtl_pkg_config/rmc_cfg_pkg.sv \
-//     rtl/utils/rmc_fifo.sv rtl/mc/rmc_mc_wlre.sv rtl/mc/rmc_mc_packet_tcam.sv \
-//     rtl/mc/rmc_mc_bank_sb.sv rtl/mc/rmc_bank.sv rtl/mc/rmc_mc_mrw_driver.sv \
-//     rtl/mc/rmc_mc_dq_drain.sv rtl/mc/rmc_mc_top.sv tb/tests/module_level/mrw_drain/rmc_mc_mrw_drain_tb.sv
+//   iverilog -g2012 -s rmc_mc_mrw_drain_tb -o /tmp/drain.vvp rtl/rtl_pkg_config/rmc_cfg_pkg.sv rtl/mc/rmc_cmd_pkg.sv \
+//     rtl/utils/rmc_fifo.sv rtl/mc/rmc_mc_wlre.sv rtl/mc/rmc_mc_packet_tcam.sv rtl/mc/rmc_mc_bank_sb.sv \
+//     rtl/mc/rmc_bank.sv rtl/mc/mc_utils/rmc_mc_wrr_arb.sv rtl/mc/rmc_mc_rank_timing.sv \
+//     rtl/mc/rmc_ddr5_cmd_enc.sv rtl/mc/rmc_dfi_cmd_pack.sv rtl/mc/rmc_mc_mrw_driver.sv \
+//     rtl/mc/rmc_mc_dq_drain.sv rtl/mc/rmc_mrr_extract.sv rtl/mc/rmc_mc_rd_capture.sv \
+//     rtl/mc/rmc_mc_mr_poll.sv rtl/mc/rmc_mc_top.sv \
+//     tb/tests/module_level/mrw_drain/rmc_mc_mrw_drain_tb.sv
 //   vvp /tmp/drain.vvp
 
 `timescale 1ns/1ps
@@ -50,12 +53,11 @@ module rmc_mc_mrw_drain_tb;
   logic [7:0]               mr_wr_addr = '0, mr_issue_addr;
   logic [7:0]               mr_wr_data = '0, mr_issue_data;
   logic [RANK_W-1:0]        mr_wr_rank = '0, mr_issue_rank;
-  logic                     mr_wr_busy, mr_wr_done, mr_wr_error, mr_issue_pending, mr_sched_ack = 0;
+  logic                     mr_wr_busy, mr_wr_done, mr_wr_error, mr_issue_pending;
   logic [NR-1:0]            gate_pwr = '0, gate_mr, rank_idle;
   logic                     dq_drained;
 
   // MRR side held idle: covered by tb/tests/module_level/mrr
-  logic [1:0]               mr_sched_phase = '0;
   logic                     mr_issue_is_read, mrr_req = 0, mrr_ready, mrr_busy, mrr_data_valid;
   logic [7:0]               mrr_req_addr = '0, mrr_data;
   logic [RANK_W-1:0]        mrr_req_rank = '0, mrr_rank;
@@ -80,7 +82,17 @@ module rmc_mc_mrw_drain_tb;
   logic [NR-1:0][7:0]         poll_valid, poll_err, poll_mr_addr;
   logic [RANK_W-1:0]          poll_update_rank;
 
+  // command issue: ACT enabled, with CAS (and refresh) stand-ins forced where noted
+  logic                     cfg_act_enable = 1;
+  logic [10:0]              t_rcd = 3, t_rp = 3, t_ras = 6, t_rtp = 2, t_wr = 8;
+  logic [7:0]               t_rrd_s = 2, t_rrd_l = 3, t_faw = 10, t_ccd_s = 2, t_ccd_l = 3, t_ccd_l_wr = 8,
+                            t_rtw = 4, t_wtr_s = 9, t_wtr_l = 12, t_cs_rr = 3, t_cs_ww = 3,
+                            t_cs_rw = 4, t_cs_wr = 4;
+  logic [3:0][NR-1:0]       dfi_cs;
+  logic [3:0][13:0]         dfi_address;
+
   rmc_mc_top dut (.*);
+  wire mr_sched_ack = dut.mr_on_pins;           // observed: generated inside the core
 
   logic rq [NR][NB], rd_ [NR][NB];             // refresh request / done, drive ref_req / ref_done
   logic mr_wr_ready_q = 0;
@@ -105,9 +117,7 @@ module rmc_mc_mrw_drain_tb;
       initial begin
         rq[g][b] = 0; rd_[g][b] = 0;
         ga[g][b] = 0; gc_[g][b] = 0; gp[g][b] = 0; gm[g][b] = 0;
-        force dut.g_rank[g].g_bank[b].arb_grant_act   = f_act;
         force dut.g_rank[g].g_bank[b].arb_grant_cas   = f_cas;
-        force dut.g_rank[g].g_bank[b].arb_grant_pre   = f_pre;
         force dut.g_rank[g].g_bank[b].arb_grant_maint = f_maint;
       end
       assign act_rdy[g][b]   = dut.g_rank[g].g_bank[b].u_bank.act_rdy;
@@ -271,6 +281,7 @@ module rmc_mc_mrw_drain_tb;
     for (int r = 0; r < NR; r++) begin
       for (int b = 0; b < NB; b++) begin ga[r][b] = 0; gc_[r][b] = 0; gp[r][b] = 0; gm[r][b] = 0; end
     end
+    cfg_act_enable = arb_on;                        // paused: no new pages (PRE still issues)
     #1;                                             // let the forced zeros settle
     for (int r = 0; r < NR; r++) begin
       int start;
@@ -284,8 +295,6 @@ module rmc_mc_mrw_drain_tb;
         // maintenance is offered even during an MR write, to check that the top masks it
         if      (rq[r][b] && int'(bstate[r][b]) == S_IDLE) gm[r][b] = 1;
         else if (cas_rdy[r][b]) gc_[r][b] = 1;
-        else if (pre_rdy[r][b]) gp[r][b] = 1;
-        else if (act_rdy[r][b]) ga[r][b] = 1;
         else picked = 0;
       end
     end
@@ -337,7 +346,6 @@ module rmc_mc_mrw_drain_tb;
   task automatic tick(input int n = 1);
     repeat (n) begin
       @(negedge mclk);
-      mr_sched_ack = mr_issue_pending && ($urandom % 3 == 0);
       refresh_engine();
       if (mr_random) begin
         if (mr_wr_req && mr_wr_ready_q) mr_wr_req = 0;
@@ -365,7 +373,7 @@ module rmc_mc_mrw_drain_tb;
 
   task automatic do_reset();
     mreset = 0; init_done = 0; arb_on = 0; traffic_on = 0; ref_random = 0; mr_random = 0; arb_pct = 100;
-    rd_pkt_valid = '0; wr_pkt_valid = '0; clear_done(); clear_req(); mr_wr_req = 0; mr_sched_ack = 0;
+    rd_pkt_valid = '0; wr_pkt_valid = '0; clear_done(); clear_req(); mr_wr_req = 0;
     for (int r = 0; r < NR; r++) begin
       for (int b = 0; b < NB; b++) begin page_open[r][b] = 0; ref_age[r][b] = 0;
                                          ga[r][b] = 0; gc_[r][b] = 0; gp[r][b] = 0; gm[r][b] = 0; end
@@ -412,7 +420,10 @@ module rmc_mc_mrw_drain_tb;
     tick(40);
     expect_true(!rank_idle[0] && outstanding() == 0, "setup: pages open with nothing outstanding");
     arb_on = 0;
-    for (int i = 0; i < 6; i++) begin send(0, 0, hot_banks[i], 2); send(NR-1, 1, hot_banks[i], 1); end
+    for (int i = 0; i < 6; i++) begin
+      send(0, 0, hot_banks[i], 1); send(0, 0, hot_banks[i], 2);
+      send(NR-1, 1, hot_banks[i], 1);
+    end
     mr_request(0, 1'b0);                       // require_idle=0 must not skip the drain
     tick(10);
     expect_true(!mr_issue_pending && mr_wr_busy && !rank_idle[0], "waits while pages are open");
