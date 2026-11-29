@@ -27,9 +27,14 @@
 // picks the one command per rank per cycle; a grant decode drives the picked class's per-bank grant
 // one-hot, which feeds back as each arb's grant_taken (so WRR aging advances only on a served path).
 //
-// TODO (not here yet): the rank-scope can_* gate (BG + rank scoreboards) masking the ready inputs,
-// the CSR timing values, the DQ-bus / maintenance sources now stubbed in the CA-mux, the rank demux
-// + async req/compl FIFO boundary upstream, and the DFI command fabric on the issue side.
+// A three-level timing gate (per-bank bank_sb < bank-group bg_sb < rank rank_sb) ANDs its legality
+// into each bank's can_act/can_cas, so the ready outputs already honour all DDR spacing; the CAS
+// turnaround is direction-matched off the bank's head op. All scoreboard timing values are the CSR
+// shadow, stubbed to zero here (deadlines = gc, always legal) until the shadow is wired.
+//
+// TODO (not here yet): the CSR timing shadow feeding every t_* above, the DQ-bus / maintenance
+// sources now stubbed in the CA-mux, the rank demux + async req/compl FIFO boundary upstream, and
+// the DFI command fabric on the issue side.
 
 import rmc_cfg_pkg::*;
 
@@ -154,6 +159,14 @@ module rmc_mc_top #(
       // the cross-class winner; the select tree (L1/L2/pick-2) sits between here and that decode.
       logic [N_BANK-1:0] grant_act, grant_cas, grant_pre, grant_maint;
 
+      // rank-scope can_* gate: the BG + rank scoreboards' legality, ANDed into each bank's can_act/
+      // can_cas below so the per-bank ready outputs already reflect all three timing levels (no
+      // separate mask on the arb inputs). Scoreboards + the collected CAS direction are instanced
+      // after the arb (their grant events / cas_bank come from the L3 decode).
+      logic [N_BG-1:0]   can_act_bg, can_cas_bg;
+      logic              can_act_rank, can_cas_rank, can_rd_rank, can_wr_rank;
+      logic [N_BANK-1:0] bank_out_op;                  // per-bank head CAS direction (0=rd, 1=wr)
+
       // per-bank command readiness, collected as [bank-group][lane] for the two-level arb
       logic [N_BG-1:0][N_BANK_PER_BG-1:0] act_rdy, cas_rdy, pre_rdy;
 
@@ -180,8 +193,11 @@ module rmc_mc_top #(
           .admit_col    (out_packet[g][COL_W-1 : 0]),
           .admit_op     (~out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
           .admit_sptr   (out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
-          .can_act      (sb_can_act),
-          .can_cas      (sb_can_cas),
+          // fold the three timing levels: per-bank (bank_sb) & bank-group & rank. A CAS also needs
+          // the direction-matched turnaround (read -> can_rd_rank/tWTR, write -> can_wr_rank/tRTW).
+          .can_act      (sb_can_act & can_act_bg[b / N_BANK_PER_BG] & can_act_rank),
+          .can_cas      (sb_can_cas & can_cas_bg[b / N_BANK_PER_BG] & can_cas_rank
+                                    & (bank_out_op[b] ? can_wr_rank : can_rd_rank)),
           .can_pre      (sb_can_pre),
           .grant_act    (grant_act[b]),
           .grant_cas    (grant_cas[b]),
@@ -189,9 +205,10 @@ module rmc_mc_top #(
           .grant_maint  (grant_maint[b]),
           .act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
-          .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG])
-          // TODO: maintenance (maint_pending/maint_done) and the issued ACT/CAS/PRE payload
-          // (out_*) -> DFI command fabric.
+          .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
+          .out_op  (bank_out_op[b])
+          // TODO: maintenance (maint_pending/maint_done) and the rest of the issued payload
+          // (out_row/out_idx/out_col/out_sptr) -> DFI command fabric.
         );
       end
 
@@ -292,6 +309,33 @@ module rmc_mc_top #(
       // grant_taken: the DFI consumes the driven command this cycle. No command fabric yet, so the
       // winner is consumed as soon as it is picked (cmd_valid). TODO: gate on the DFI CA accept.
       wire grant_taken = cmd_valid;
+
+      // --- BG + rank timing scoreboards (feed the can_* gate above) ---
+      // Grant events: per bank-group, any ACT/CAS grant to one of its banks; per rank, any ACT, the
+      // granted CAS split by direction (via the winner bank's head op), and a refresh (maint grant).
+      for (genvar bg = 0; bg < N_BG; bg++) begin : g_bg_sb
+        rmc_mc_bg_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_bg_sb (
+          .mclk(mclk), .mreset(mreset), .gc(gc),
+          // TODO: tRRD_L / tCCD_L from the CSR shadow; zero until wired (deadlines = gc, legal)
+          .t_rrd_l('0), .t_ccd_l('0),
+          .grant_act_bg(|grant_act[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
+          .grant_cas_bg(|grant_cas[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
+          .can_act_bg(can_act_bg[bg]), .can_cas_bg(can_cas_bg[bg])
+        );
+      end
+
+      wire grant_cas_any = |grant_cas;
+      rmc_mc_rank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_rank_sb (
+        .mclk(mclk), .mreset(mreset), .gc(gc),
+        // TODO: tRRD_S / tCCD_S / tFAW / tWTR / tRTW / tRFC from the CSR shadow; zero until wired
+        .t_rrd_s('0), .t_ccd_s('0), .t_faw('0), .t_wtr('0), .t_rtw('0), .t_rfc('0),
+        .grant_act_rank(|grant_act),
+        .grant_rd_rank (grant_cas_any & ~bank_out_op[cas_bank]),
+        .grant_wr_rank (grant_cas_any &  bank_out_op[cas_bank]),
+        .grant_ref_rank(|grant_maint),
+        .can_act_rank(can_act_rank), .can_cas_rank(can_cas_rank),
+        .can_rd_rank (can_rd_rank),  .can_wr_rank (can_wr_rank)
+      );
 
     end
   endgenerate
