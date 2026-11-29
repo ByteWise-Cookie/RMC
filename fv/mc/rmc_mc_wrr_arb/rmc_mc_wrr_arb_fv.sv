@@ -57,6 +57,45 @@ module rmc_mc_wrr_arb_fv #(
     a_winrst:  assert property (@(posedge mclk) disable iff (!mreset)
       !($past(mreset) && $past(fv_commit)) || key[$past(grant_idx)] == '0);
 
+    // no starvation: grants lost by a watched, continuously ready input (free, held index)
+    logic [SEL_W-1:0] fv_k;
+    logic [7:0]       fv_lost;
+    always_ff @(posedge mclk) fv_k <= fv_k;
+    m_k: assume property (@(posedge mclk) int'(fv_k) < INPUT_WIDTH);
+    always_ff @(posedge mclk or negedge mreset)
+      if (!mreset)                                                    fv_lost <= '0;
+      else if (!ready_vector[fv_k] || (fv_commit && grant_idx == fv_k)) fv_lost <= '0;
+      else if (fv_commit && !(&fv_lost))                              fv_lost <= fv_lost + 1'b1;
+    // once the watched input is saturated every rival wins at most once before it: srv = rivals
+    // served since, fv_n = how many, since = grants consumed after that rival's own
+    localparam int CAP = (1 << WEIGHT_WIDTH) - 1;
+    logic [INPUT_WIDTH-1:0]      srv;
+    logic [INPUT_WIDTH-1:0][7:0] since;
+    logic [7:0]                  fv_n;
+    always_ff @(posedge mclk or negedge mreset)
+      if (!mreset) begin srv <= '0; fv_n <= '0; end
+      else if (!ready_vector[fv_k] || (fv_commit && grant_idx == fv_k)) begin srv <= '0; fv_n <= '0; end
+      else if (fv_commit && int'(fv_lost) >= CAP) begin
+        fv_n <= fv_n + 1'b1;
+        for (int i = 0; i < INPUT_WIDTH; i++) since[i] <= since[i] + 1'b1;
+        srv[grant_idx]   <= 1'b1;
+        since[grant_idx] <= '0;
+      end
+    if (INPUT_WIDTH <= CAP + 1) begin : g_starve      // wider than this, high inputs do starve
+      a_starve: assert property (@(posedge mclk) disable iff (!mreset) int'(fv_lost) <= CAP + INPUT_WIDTH - 1);
+      a_h_key:  assert property (@(posedge mclk) disable iff (!mreset)
+        int'(key[fv_k]) >= (int'(fv_lost) < CAP ? int'(fv_lost) : CAP));
+      a_h_n:    assert property (@(posedge mclk) disable iff (!mreset)
+        int'(fv_n) == $countones(srv) && !srv[fv_k]
+        && int'(fv_lost) == (fv_n == '0 ? int'(fv_lost) : CAP + int'(fv_n)) && (fv_n != '0 || int'(fv_lost) <= CAP));
+      for (genvar gi = 0; gi < INPUT_WIDTH; gi++) begin : g_srv
+        a_h_srv: assert property (@(posedge mclk) disable iff (!mreset)
+          !srv[gi] || (since[gi] < fv_n && int'(key[gi]) <= int'(since[gi])));
+      end
+    end else begin : g_wide
+      a_starve: assert property (@(posedge mclk) disable iff (!mreset) int'(fv_lost) < 8 * INPUT_WIDTH);
+    end
+
     for (genvar gi = 0; gi < INPUT_WIDTH; gi++) begin : g_i
       a_age: assert property (@(posedge mclk) disable iff (!mreset)
         !($past(mreset) && $past(fv_commit) && $past(ready_vector[gi]) && gi != int'($past(grant_idx)))
