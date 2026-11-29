@@ -1,0 +1,27 @@
+# rmc_mc_pick2 formal run. Run from fv/:  make pick2 [T=<task>]
+#   w32 WIDTH=32 (N_BANK, as in mc_top)    w5 WIDTH=5 (non power of 2)
+
+[tasks]
+w32_prove w32 prove
+w32_cover w32 cover
+w5_prove  w5 prove
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 3
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+w32: read_slang --top rmc_mc_pick2_top --no-implicit-memories -D FORMAL -G WIDTH=32 rmc_mc_pick2.sv rmc_mc_pick2_fv.sv rmc_mc_pick2_bind.sv
+w5:  read_slang --top rmc_mc_pick2_top --no-implicit-memories -D FORMAL -G WIDTH=5 rmc_mc_pick2.sv rmc_mc_pick2_fv.sv rmc_mc_pick2_bind.sv
+prep -top rmc_mc_pick2_top
+
+[files]
+../rtl/mc/mc_utils/rmc_mc_pick2.sv
+mc/rmc_mc_pick2/rmc_mc_pick2_fv.sv
+mc/rmc_mc_pick2/rmc_mc_pick2_bind.sv
