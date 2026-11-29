@@ -27,16 +27,17 @@ import rmc_cfg_pkg::*;
 
 module rmc_bank #(
   parameter int Q_DEPTH    = BANK_Q_DEPTH, // cas_fifo / row_miss_fifo depth (= P_MAX)
+  parameter int IDX_W      = 5,            // CIF rob_index tag width
   parameter int SPTR_W     = 10,           // payload pointer (mem_ptr / sram slot)
   parameter int MAX_WEIGHT = 8             // row-hit streak cap: close the page after this many hits
 )(
   input  logic              clk,
   input  logic              rst_n,
-  //FIX: input from the tcam is {idx, phy_adr{row, col}, memeory_ptr, w/r_bit}
   // admit one packet into this bank (from the decoder, after the lookahead)
   input  logic              admit_valid,
   output logic              admit_ready,
   output logic              admit_rdy_any,  // room for one more regardless of hit/miss (scheduler can_drain)
+  input  logic [IDX_W-1:0]  admit_idx,      // CIF rob_index, returned with the CAS
   input  logic [ROW_W-1:0]  admit_row,
   input  logic [COL_W-1:0]  admit_col,
   input  logic              admit_op,       // 0 = read, 1 = write
@@ -64,36 +65,44 @@ module rmc_bank #(
 
   // issued-command payload (packer picks by command)
   output logic [ROW_W-1:0]  out_row,        // ACT
+  output logic [IDX_W-1:0]  out_idx,        // CAS
   output logic [COL_W-1:0]  out_col,        // CAS
   output logic              out_op,         // CAS
-  output logic [SPTR_W-1:0] out_sptr        // CAS
+  output logic [SPTR_W-1:0] out_sptr,       // CAS
+
+  // idle (precharged) - the rank refresh engine waits for every bank to be idle before refreshing
+  output logic              idle
 );
 
   // FSM state
   typedef enum logic [2:0] { IDLE, ACTING, OPEN, PREING, MAINTING } bank_state_e;
   bank_state_e state;
 
+  assign idle = (state == IDLE);
+
   logic [ROW_W-1:0] open_row;      // currently open DRAM row (valid in OPEN)
   logic             cur_toggle;    // toggle of the group whose row is open
   logic [ROW_W-1:0] last_miss_row; // CMP2 target (admit-side grouping)
   logic             toggle;        // current admit-side group toggle
 
-  // cas_fifo: hits to the open row. entry = {col, op, sptr}
-  localparam int CAS_W = COL_W + 1 + SPTR_W;
+  // cas_fifo: hits to the open row. entry = {idx, col, op, sptr}
+  localparam int CAS_W = IDX_W + COL_W + 1 + SPTR_W;
   logic             cas_empty, cas_full;
   logic [CAS_W-1:0] cas_head;
   logic             cas_wr, cas_rd;
+  logic [IDX_W-1:0]  cas_idx;
   logic [COL_W-1:0]  cas_col;  logic cas_op;  logic [SPTR_W-1:0] cas_sptr;
-  assign {cas_col, cas_op, cas_sptr} = cas_head;
+  assign {cas_idx, cas_col, cas_op, cas_sptr} = cas_head;
 
-  // row_miss_fifo: misses, grouped by toggle. entry = {row, col, op, sptr, tgl}
-  localparam int MISS_W = ROW_W + COL_W + 1 + SPTR_W + 1;
+  // row_miss_fifo: misses, grouped by toggle. entry = {idx, row, col, op, sptr, tgl}
+  localparam int MISS_W = IDX_W + ROW_W + COL_W + 1 + SPTR_W + 1;
   logic              rm_empty, rm_full;
   logic [MISS_W-1:0] rm_head;
   logic              rm_wr, rm_rd;
+  logic [IDX_W-1:0]  rm_idx;
   logic [ROW_W-1:0]  rm_row;  logic [COL_W-1:0] rm_col;  logic rm_op;
   logic [SPTR_W-1:0] rm_sptr; logic rm_tgl;
-  assign {rm_row, rm_col, rm_op, rm_sptr, rm_tgl} = rm_head;
+  assign {rm_idx, rm_row, rm_col, rm_op, rm_sptr, rm_tgl} = rm_head;
 
   // admit classify: CMP1 = hit to the currently open row
   logic hit, adm_fire, adm_miss, new_row, push_tgl;
@@ -140,6 +149,7 @@ module rmc_bank #(
 
   // issued-command payload
   assign out_row  = rm_row;                                   // ACT opens group's row
+  assign out_idx  = cas_src_miss ? rm_idx  : cas_idx;
   assign out_col  = cas_src_miss ? rm_col  : cas_col;
   assign out_op   = cas_src_miss ? rm_op   : cas_op;
   assign out_sptr = cas_src_miss ? rm_sptr : cas_sptr;
@@ -147,7 +157,7 @@ module rmc_bank #(
   // the two queues
   rmc_fifo #(.WIDTH(CAS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_cas_fifo (
     .clk(clk), .rst_n(rst_n),
-    .wr_en(cas_wr), .wr_data({admit_col, admit_op, admit_sptr}),
+    .wr_en(cas_wr), .wr_data({admit_idx, admit_col, admit_op, admit_sptr}),
     .rd_en(cas_rd), .rd_data(cas_head), .rd_valid(),
     .full(cas_full), .empty(cas_empty),
     .almost_full(), .almost_empty(), .count(), .overflow(), .underflow()
@@ -155,7 +165,7 @@ module rmc_bank #(
 
   rmc_fifo #(.WIDTH(MISS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_row_miss_fifo (
     .clk(clk), .rst_n(rst_n),
-    .wr_en(rm_wr), .wr_data({admit_row, admit_col, admit_op, admit_sptr, push_tgl}),
+    .wr_en(rm_wr), .wr_data({admit_idx, admit_row, admit_col, admit_op, admit_sptr, push_tgl}),
     .rd_en(rm_rd), .rd_data(rm_head), .rd_valid(),
     .full(rm_full), .empty(rm_empty),
     .almost_full(), .almost_empty(), .count(), .overflow(), .underflow()
