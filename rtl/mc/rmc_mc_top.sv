@@ -14,9 +14,10 @@
 // bank-group-aware command arbitration. The banks are grouped: N_BANK = N_BG bank-groups x
 // N_BANK_PER_BG banks. Each bank raises act_rdy/cas_rdy/pre_rdy, collected as [bank-group][lane].
 //
-//   ACT, CAS : L1 weighted RR per bank-group over its N_BANK_PER_BG banks -> one winner / group.
-//              The cross-group (L2) select is deferred pending the BG + rank scoreboards and the
-//              rank-scope can_* gate (being rethought from the BG stage).
+//   ACT, CAS : L1 weighted RR per bank-group over its N_BANK_PER_BG banks -> one winner / group,
+//              then an L2 WRR across the N_BG group winners -> one bank / rank. L2 carries the
+//              group's winning lane beside the select, so the winner is the full bank { bg, lane }.
+//              Still upstream of the rank-scope can_* gate (BG + rank scoreboards, not built yet).
 //   PRE      : a pick-2 over all N_BANK banks (not weighted) -> two precharge winners / rank.
 //
 // Grouping ACT/CAS this way keeps same-bank-group spacing (tCCD_L / tRRD_L) and cross-group rotation
@@ -168,11 +169,12 @@ module rmc_mc_top #(
           .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
         );
 
-        rmc_bank #( .SPTR_W(SLOT_W) ) u_bank (
+        rmc_bank #( .IDX_W(ROB_IDX_W), .SPTR_W(SLOT_W) ) u_bank (
           .clk          (mclk),
           .rst_n        (mreset),
           .admit_valid  (bank_valid[g][b]),
           .admit_rdy_any(bank_ready_vector[g][b]),           // row-independent: no issue<->ready loop
+          .admit_idx    (out_packet[g][PKT_W-1 -: ROB_IDX_W]), // CIF rob_index
           .admit_row    (out_packet[g][ROW_W+COL_W-1 : COL_W]),
           .admit_col    (out_packet[g][COL_W-1 : 0]),
           .admit_op     (~out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
@@ -209,9 +211,31 @@ module rmc_mc_top #(
       end
 
       // L1 done. Per bank-group, act_grp_win[bg]/act_grp_idx[bg] (and cas_*) name that group's
-      // winning bank lane. The cross-group (L2) select is deferred - it needs the BG + rank
-      // scoreboards (tCCD_L/tRRD_L at BG, tFAW/tRRD_S/turnaround at rank) and the rank-scope can_*
-      // gate, which are being rethought. Stop at the BG stage.
+      // winning bank lane.
+      //
+      // L2 cross-group select: a WRR over the N_BG group winners picks one bank-group (bg_sel).
+      // The group arb already resolved the winning lane inside each group, so the L2 output carries
+      // that lane beside the group select - the winner bank is the full index { bg_sel, lane } =
+      // bg_sel*N_BANK_PER_BG + lane, which matches the b/N_BANK_PER_BG : b%N_BANK_PER_BG split the
+      // banks were collected on. Downstream gets the whole bank, no second lookup.
+      //
+      // NOTE: the rank-scope can_* gate (BG + rank scoreboards: tCCD_L/tRRD_L at BG, tFAW/tRRD_S/
+      // turnaround at rank) is not built yet - it will mask act_rdy/cas_rdy at the bank inputs,
+      // upstream of L1, so L2 here is final once that gate lands. grant_taken stays the DFI consume,
+      // tied off until the command fabric exists.
+      logic                    act_win, cas_win;
+      logic [BG_W-1:0]         act_bg_sel, cas_bg_sel;
+      logic [BANK_W-1:0]       act_bank, cas_bank;    // winner bank, carried beside the group select
+
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
+        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(1'b0),
+        .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_l2 (
+        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(1'b0),
+        .grant_valid(cas_win), .grant_oh(), .grant_idx(cas_bg_sel) );
+
+      assign act_bank = { act_bg_sel, act_grp_idx[act_bg_sel] };
+      assign cas_bank = { cas_bg_sel, cas_grp_idx[cas_bg_sel] };
 
       // PRE: a pick-2 over all the rank's banks (not weighted, not bank-group tiered) -> two
       // precharge winners / rank. pre_rdy is [bank-group][lane] = N_BANK bits, flattened here.
@@ -226,8 +250,9 @@ module rmc_mc_top #(
         .g1_valid(pre1_win), .g1_oh(pre1_oh), .g1_idx(pre1_idx)
       );
 
-      // TODO (rethink from the BG stage): BG + rank scoreboards + rank-scope can_* gate on the L1
-      // winners, then the cross-group select, then decode to per-bank grant one-hots + grant_taken.
+      // TODO: BG + rank scoreboards + rank-scope can_* gate on the bank ready inputs (upstream of
+      // L1), then the CA-mux final pick { maint > CAS(dqFree) > ACT/PRE } over act_bank/cas_bank/the
+      // pre winners, then decode the pick to per-bank grant one-hots + route grant_taken.
 
 
     end
