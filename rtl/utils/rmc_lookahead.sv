@@ -115,12 +115,15 @@ module rmc_lookahead #(
         .RD_LAT  (0),
         .COLLIDE ("WRITE_FIRST")
       ) u_meta (
+        // inputs
         .clk   (clk),
         .we    (do_admit),
         .waddr (alloc_slot),
         .wdata (din_payload),
         .re    (en_res),
         .raddr (rf_raddr),
+
+        // outputs
         .rdata (rf_rdata)
       );
 

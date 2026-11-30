@@ -156,17 +156,25 @@ module rmc_bank #(
 
   // the two queues
   rmc_fifo #(.WIDTH(CAS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_cas_fifo (
+    // inputs
     .clk(clk), .rst_n(rst_n),
     .wr_en(cas_wr), .wr_data({admit_idx, admit_col, admit_op, admit_sptr}),
-    .rd_en(cas_rd), .rd_data(cas_head), .rd_valid(),
+    .rd_en(cas_rd),
+
+    // outputs
+    .rd_data(cas_head), .rd_valid(),
     .full(cas_full), .empty(cas_empty),
     .almost_full(), .almost_empty(), .count(), .overflow(), .underflow()
   );
 
   rmc_fifo #(.WIDTH(MISS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_row_miss_fifo (
+    // inputs
     .clk(clk), .rst_n(rst_n),
     .wr_en(rm_wr), .wr_data({admit_idx, admit_row, admit_col, admit_op, admit_sptr, push_tgl}),
-    .rd_en(rm_rd), .rd_data(rm_head), .rd_valid(),
+    .rd_en(rm_rd),
+
+    // outputs
+    .rd_data(rm_head), .rd_valid(),
     .full(rm_full), .empty(rm_empty),
     .almost_full(), .almost_empty(), .count(), .overflow(), .underflow()
   );

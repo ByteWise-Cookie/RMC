@@ -104,8 +104,11 @@ module rmc_mc_top #(
   localparam int RFC_W = 12;
   rmc_timing_t [N_RANKS-1:0] tmg;
   rmc_mc_timing_csr #( .NR(N_RANKS) ) u_timing_csr (
+    // inputs
     .clk(mclk), .rst_n(mreset),
     .upd_valid(1'b0), .upd_rank('0), .upd_sel('0), .upd_data('0),
+
+    // outputs
     .timing(tmg)
   );
 
@@ -119,9 +122,12 @@ module rmc_mc_top #(
       // WLRE: shared direction selector (1 = read drives, 0 = write drives)
       logic mode;
       rmc_mc_wlre #( .QUANTUM(QUANTUM) ) u_wlre (
+        // inputs
         .mclk(mclk), .mreset(mreset),
         .rd_has_ready(r_has_ready), .wr_has_ready(w_has_ready),
         .rd_issued(r_valid),        .wr_issued(w_valid),
+
+        // outputs
         .mode(mode)
       );
 
@@ -139,34 +145,40 @@ module rmc_mc_top #(
       rmc_mc_packet_tcam #(
         .DIR_IS_READ(1'b1), .DEPTH(DEPTH), .ROB_IDX_W(ROB_IDX_W), .SLOT_W(SLOT_W)
       ) u_read (
+        // inputs
         .mclk(mclk), .mreset(mreset),
-        .pkt_valid(rd_pkt_valid[g]), .pkt(rd_pkt[g]), .tcam_ready(rd_tcam_ready[g]),
+        .pkt_valid(rd_pkt_valid[g]), .pkt(rd_pkt[g]),
         .wlre_mode(mode), .bank_ready_vector(bank_ready_vector[g]),
+        .compl_rd_ptr(w_rd_ptr), .compl_rd_fire(w_valid),
+        .q_hit(w_s_hit), .q_hit_ptr(w_s_hit_ptr), .q_hit_staging(w_s_hit_staging), // write side's answer
+        .s_search(w_q_search), .s_valid(w_q_valid),                                // write side's query in
+
+        // outputs
+        .tcam_ready(rd_tcam_ready[g]),
         .packet(r_packet), .packet_valid(r_valid), .bank_valid_vector(r_bank), .has_ready(r_has_ready),
-        .rd_ptr(r_rd_ptr), .compl_rd_ptr(w_rd_ptr), .compl_rd_fire(w_valid),
-        // query out to the write side
-        .q_search(r_q_search), .q_valid(r_q_valid),
-        .q_hit(w_s_hit), .q_hit_ptr(w_s_hit_ptr), .q_hit_staging(w_s_hit_staging),
-        // answer back to the write side's query
-        .s_search(w_q_search), .s_valid(w_q_valid),
-        .s_hit(r_s_hit), .s_hit_ptr(r_s_hit_ptr), .s_hit_staging(r_s_hit_staging)
+        .rd_ptr(r_rd_ptr),
+        .q_search(r_q_search), .q_valid(r_q_valid),                                // our query to the write side
+        .s_hit(r_s_hit), .s_hit_ptr(r_s_hit_ptr), .s_hit_staging(r_s_hit_staging)  // our answer back
       );
 
       // write half: queries the read CAM, answers the read side's query
       rmc_mc_packet_tcam #(
         .DIR_IS_READ(1'b0), .DEPTH(DEPTH), .ROB_IDX_W(ROB_IDX_W), .SLOT_W(SLOT_W)
       ) u_write (
+        // inputs
         .mclk(mclk), .mreset(mreset),
-        .pkt_valid(wr_pkt_valid[g]), .pkt(wr_pkt[g]), .tcam_ready(wr_tcam_ready[g]),
+        .pkt_valid(wr_pkt_valid[g]), .pkt(wr_pkt[g]),
         .wlre_mode(mode), .bank_ready_vector(bank_ready_vector[g]),
+        .compl_rd_ptr(r_rd_ptr), .compl_rd_fire(r_valid),
+        .q_hit(r_s_hit), .q_hit_ptr(r_s_hit_ptr), .q_hit_staging(r_s_hit_staging), // read side's answer
+        .s_search(r_q_search), .s_valid(r_q_valid),                                // read side's query in
+
+        // outputs
+        .tcam_ready(wr_tcam_ready[g]),
         .packet(w_packet), .packet_valid(w_valid), .bank_valid_vector(w_bank), .has_ready(w_has_ready),
-        .rd_ptr(w_rd_ptr), .compl_rd_ptr(r_rd_ptr), .compl_rd_fire(r_valid),
-        // query out to the read side
-        .q_search(w_q_search), .q_valid(w_q_valid),
-        .q_hit(r_s_hit), .q_hit_ptr(r_s_hit_ptr), .q_hit_staging(r_s_hit_staging),
-        // answer back to the read side's query
-        .s_search(r_q_search), .s_valid(r_q_valid),
-        .s_hit(w_s_hit), .s_hit_ptr(w_s_hit_ptr), .s_hit_staging(w_s_hit_staging)
+        .rd_ptr(w_rd_ptr),
+        .q_search(w_q_search), .q_valid(w_q_valid),                                // our query to the read side
+        .s_hit(w_s_hit), .s_hit_ptr(w_s_hit_ptr), .s_hit_staging(w_s_hit_staging)  // our answer back
       );
 
       // only the active half can fire, so mux it onto this rank's issue port
@@ -204,20 +216,23 @@ module rmc_mc_top #(
         // per-bank timing scoreboard: absolute deadlines vs gc -> can_act/can_cas/can_pre
         logic sb_can_act, sb_can_cas, sb_can_pre;
         rmc_mc_bank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_sb (
+          // inputs
           .mclk(mclk), .mreset(mreset),
           .gc(gc),
           .t_rcd(TIMER_W'(tmg[g].t_rcd)), .t_rp(TIMER_W'(tmg[g].t_rp)), .t_ras(TIMER_W'(tmg[g].t_ras)),
           .t_rtp(TIMER_W'(tmg[g].t_rtp)), .t_wr(TIMER_W'(tmg[g].t_wr_eff)),
           .grant_act(grant_act[b]), .grant_cas(grant_cas[b]), .grant_pre(grant_pre[b]),
           .cas_is_write(~out_is_read[g]),
+
+          // outputs
           .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
         );
 
         rmc_bank #( .IDX_W(ROB_IDX_W), .SPTR_W(SLOT_W) ) u_bank (
+          // inputs
           .clk          (mclk),
           .rst_n        (mreset),
           .admit_valid  (bank_valid[g][b]),
-          .admit_rdy_any(bank_ready_vector[g][b]),           // row-independent: no issue<->ready loop
           .admit_idx    (out_packet[g][PKT_W-1 -: ROB_IDX_W]), // CIF rob_index
           .admit_row    (out_packet[g][ROW_W+COL_W-1 : COL_W]),
           .admit_col    (out_packet[g][COL_W-1 : 0]),
@@ -234,14 +249,17 @@ module rmc_mc_top #(
           .grant_cas    (grant_cas[b]),
           .grant_pre    (grant_pre[b]),
           .grant_maint  (grant_maint[b]),
+          .maint_pending(maint_pending),
+          .maint_done   (maint_done),
+
+          // outputs
+          .admit_rdy_any(bank_ready_vector[g][b]),             // row-independent: no issue<->ready loop
           .act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .out_op  (bank_out_op[b]),
           .out_row (bank_out_row[b]),
           .out_col (bank_out_col[b]),
-          .maint_pending(maint_pending),
-          .maint_done   (maint_done),
           .idle         (bank_idle[b])
           // TODO: out_idx/out_sptr (read/write data-path tags) -> data fabric.
         );
@@ -264,12 +282,16 @@ module rmc_mc_top #(
 
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_grp_arb
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act (
+          // inputs
           .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0),
           .grant_taken(sel_act & accept & (act_bg_sel == BG_W'(bg))),
+          // outputs
           .grant_valid(act_grp_win[bg]), .grant_oh(), .grant_idx(act_grp_idx[bg]) );
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas (
+          // inputs
           .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0),
           .grant_taken(sel_cas & accept & (cas_bg_sel == BG_W'(bg))),
+          // outputs
           .grant_valid(cas_grp_win[bg]), .grant_oh(), .grant_idx(cas_grp_idx[bg]) );
       end
 
@@ -285,10 +307,14 @@ module rmc_mc_top #(
       // The rank-scope can_* gate (BG + rank scoreboards) is already folded into each bank's
       // can_act/can_cas up in the g_bank loop, so act_rdy/cas_rdy honour it before L1 - L2 is final.
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
+        // inputs
         .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act & accept),
+        // outputs
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_l2 (
+        // inputs
         .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(sel_cas & accept),
+        // outputs
         .grant_valid(cas_win), .grant_oh(), .grant_idx(cas_bg_sel) );
 
       assign act_bank = { act_bg_sel, act_grp_idx[act_bg_sel] };
@@ -302,7 +328,10 @@ module rmc_mc_top #(
       logic              pre0_win, pre1_win;
       logic [BANK_W-1:0] pre0_idx, pre1_idx;
       rmc_mc_pick2 #( .WIDTH(N_BANK) ) u_pre_pick2 (
+        // inputs
         .ready_vector(pre_rdy_flat),
+
+        // outputs
         .g0_valid(pre0_win), .g0_oh(pre0_oh), .g0_idx(pre0_idx),
         .g1_valid(pre1_win), .g1_oh(pre1_oh), .g1_idx(pre1_idx)
       );
@@ -343,10 +372,13 @@ module rmc_mc_top #(
                           :             KIND_NOP;
 
       rmc_mc_dfi_ca #( .CA_W(CA_W), .ROW_W(ROW_W), .COL_W(11), .BG_W(BG_W), .BA_W(BANK_PER_BG_W) ) u_dfi (
+        // inputs
         .clk(mclk), .rst_n(mreset),
         .cmd_valid(cmd_valid), .cmd_kind(cmd_kind),
         .bg(cmd_bank[BANK_W-1 : BANK_PER_BG_W]), .ba(cmd_bank[BANK_PER_BG_W-1:0]),
         .row(bank_out_row[cmd_bank]), .col(11'(bank_out_col[cmd_bank])),
+
+        // outputs
         .dfi_cs_n(dfi_cs_n[g]), .dfi_address(dfi_address[g]),
         .ca_busy(ca_busy), .accept(accept)
       );
@@ -371,16 +403,20 @@ module rmc_mc_top #(
       // granted CAS split by direction (via the winner bank's head op), and a refresh (maint grant).
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_bg_sb
         rmc_mc_bg_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W) ) u_bg_sb (
+          // inputs
           .mclk(mclk), .mreset(mreset), .gc(gc),
           .t_rrd_l(TIMER_W'(tmg[g].t_rrd_l)), .t_ccd_l(TIMER_W'(tmg[g].t_ccd_l)),
           .grant_act_bg(|grant_act[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
           .grant_cas_bg(|grant_cas[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
+
+          // outputs
           .can_act_bg(can_act_bg[bg]), .can_cas_bg(can_cas_bg[bg])
         );
       end
 
       wire grant_cas_any = |grant_cas;
       rmc_mc_rank_sb #( .GC_W(GC_W), .TIMER_W(TIMER_W), .RFC_W(RFC_W) ) u_rank_sb (
+        // inputs
         .mclk(mclk), .mreset(mreset), .gc(gc),
         .t_rrd_s(TIMER_W'(tmg[g].t_rrd_s)), .t_ccd_s(TIMER_W'(tmg[g].t_ccd_s)),
         .t_faw(TIMER_W'(tmg[g].t_faw)), .t_wtr(TIMER_W'(tmg[g].t_wtr_l)),
@@ -389,6 +425,8 @@ module rmc_mc_top #(
         .grant_rd_rank (grant_cas_any & ~bank_out_op[cas_bank]),
         .grant_wr_rank (grant_cas_any &  bank_out_op[cas_bank]),
         .grant_ref_rank(|grant_maint),
+
+        // outputs
         .can_act_rank(can_act_rank), .can_cas_rank(can_cas_rank),
         .can_rd_rank (can_rd_rank),  .can_wr_rank (can_wr_rank)
       );
@@ -397,10 +435,13 @@ module rmc_mc_top #(
       // Drives maint_pending/maint_done to the banks and maint_req into the L3 priority. sel_maint
       // is the grant consume (refresh is top priority, so a request is served the cycle it drains).
       rmc_mc_maint #( .GC_W(GC_W), .REFI_W(14), .RFC_W(RFC_W) ) u_maint (
+        // inputs
         .clk(mclk), .rst_n(mreset), .gc(gc),
         .t_refi(tmg[g].t_refi), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
         .all_banks_idle(&bank_idle),
         .maint_granted(sel_maint & accept),
+
+        // outputs
         .maint_req(maint_req), .maint_pending(maint_pending), .maint_done(maint_done)
       );
 
