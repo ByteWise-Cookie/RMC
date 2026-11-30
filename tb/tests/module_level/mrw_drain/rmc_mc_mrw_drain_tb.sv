@@ -316,12 +316,16 @@ module rmc_mc_mrw_drain_tb;
     end
   endtask
 
+  // the column is {direction, slot}, so each direction gets the slots that fit in COL_W - 1 bits
+  // (at most 64, the size of the live[] table and of the slot field)
+  localparam int SLOTS = (COL_W > 6) ? 64 : (1 << (COL_W - 1));
+
   task automatic make_pkt(input int r, input int d, input int b, input int row, output logic ok,
                           output logic [PKT_W-1:0] pkt);
     ok = 0; pkt = '0;
-    for (int s = 0; s < 64 && !ok; s++) if (!live[r][d][s]) begin
-      // column carries {direction, slot}: no two outstanding packets share an address
-      pkt = {5'(s), 6'(s), RANK_W'(r), BANK_W'(b), ROW_W'(row), COL_W'({d[0], s[5:0]})};
+    for (int s = 0; s < SLOTS && !ok; s++) if (!live[r][d][s]) begin
+      // no two outstanding packets share an address
+      pkt = {5'(s), 6'(s), RANK_W'(r), BANK_W'(b), ROW_W'(row), COL_W'(d * SLOTS + s)};
       live[r][d][s] = 1; p_row[r][d][s] = ROW_W'(row); p_bank[r][d][s] = b;
       ok = 1; n_sent++;
     end

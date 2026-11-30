@@ -385,6 +385,7 @@ module rmc_mc_top #(
 
       // per-bank cells: the issued packet admits into its target bank; the bank's admit_ready is
       // its can_drain back to the TCAM. Packet = {rob_idx, slot, daddr}; daddr = {.., row, col}.
+      // The bank carries {rob_idx, slot} as its payload, so a CAS can be completed.
       for (genvar b = 0; b < N_BANK; b++) begin : g_bank
         // eligibility and grants. CAS and maintenance are not issued yet (tied off)
         localparam int IDX = g * N_BANK + b;
@@ -426,7 +427,7 @@ module rmc_mc_top #(
           .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
         );
 
-        rmc_bank #( .SPTR_W(SLOT_W) ) u_bank (
+        rmc_bank #( .SPTR_W(META_W) ) u_bank (
           .clk          (mclk),
           .rst_n        (mreset),
           .admit_valid  (bank_valid[g][b]),
@@ -434,7 +435,7 @@ module rmc_mc_top #(
           .admit_row    (out_packet[g][ROW_W+COL_W-1 : COL_W]),
           .admit_col    (out_packet[g][COL_W-1 : 0]),
           .admit_op     (~out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
-          .admit_sptr   (out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
+          .admit_sptr   (out_packet[g][ADDR_W +: META_W]),     // {rob_idx, WD/RD-SRAM slot}
           .can_act      (sb_can_act),
           .can_cas      (sb_can_cas),
           .can_pre      (sb_can_pre),
