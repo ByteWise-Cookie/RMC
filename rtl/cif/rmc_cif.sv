@@ -104,7 +104,7 @@ module rmc_cif #(
   input  logic [N_CH-1:0][SRAM_W-1:0]      rdb_dout
 );
 
-  // ---- address map (CSR-programmable; constant default for now) ----
+  // address map (CSR-programmable; constant default for now)
   logic [DADDR_W-1:0]  aw_daddr, ar_daddr;
   logic [CH_W-1:0]     aw_ch, ar_ch;
   logic [PKT_OFF_W-1:0] aw_off, ar_off;
@@ -116,7 +116,7 @@ module rmc_cif #(
   rmc_cif_addrmap #(.AXI_AW (AXI_AW), .DADDR_W (DADDR_W)) u_addrmap_ar (
     .sys_addr (araddr), .addr_map (addr_map), .daddr (ar_daddr), .ch (ar_ch), .offset (ar_off));
 
-  // ---- request validator: address ok(1)/err(0) ahead of the ROB ----
+  // request validator: address ok(1)/err(0) ahead of the ROB
   logic aw_ok, ar_ok;
   rmc_cif_reqvalidator #(.AXI_AW(AXI_AW)) u_val_aw (
     .req_addr (awaddr), .req_len (awlen), .req_size (awsize), .req_ok (aw_ok));
@@ -125,9 +125,7 @@ module rmc_cif #(
   // TODO: distinguish DECERR (unmapped) from SLVERR; for now any fail -> SLVERR
   wire [1:0] aw_err = aw_ok ? 2'b00 : 2'b10;
 
-  // ========================================================================
   // READ PATH
-  // ========================================================================
   localparam int R_DATA_BYTES = AXI_DW / 8;
   localparam int R_MAX_BEATS  = MAX_REQ_BYTES / R_DATA_BYTES;  // full-size beats in a 4 KB burst
   // Length keeps the full AXI ARLEN width. A narrow burst (ar_size < full) legally has more beats
@@ -263,9 +261,7 @@ module rmc_cif #(
     .rid (rid), .rdata (rdata), .rresp (rresp), .rlast (rlast), .rvalid (rvalid), .rready (rready)
   );
 
-  // ========================================================================
   // WRITE PATH
-  // ========================================================================
   // AW request buffer (sole consumer = the write splitter)
   logic                aw_buf_valid, aw_buf_pop, aw_buf_full;
   logic [AXI_IDW-1:0]  aw_buf_id;

@@ -133,8 +133,8 @@ module rmc_cif_r_burst_spltr #(
 
   // One-register / two-segment precompute pipeline feeding the admit+enqueue
   // commit. Sized for an AXI-fabric clock (~1.2 GHz): the whole precompute is
-  // ~24 logic levels, so one cut leaves ~12 per segment, comfortably inside the
-  // budget. Elastic valid/ready chain; a descriptor flows AR -> S1 -> commit and
+  // ~24 logic levels, so one cut leaves ~12 per segment, inside the budget.
+  // Elastic valid/ready chain; a descriptor flows AR -> S1 -> commit and
   // admit fires at the commit (S1 register output).
   //   stage 1  AR capture + bounds (L0,L_last) || 64x line_channel   (~12 levels)
   //   stage 2  n_pkts + in_range + popcount + base_ch + ch_mask
@@ -168,7 +168,11 @@ module rmc_cif_r_burst_spltr #(
   logic [15:0]         n_bytes, last_byte_adr;
   logic [LN_W-1:0]     L0, L_last;
 
-  assign size_mask     = PAGE_LSB'((32'd1 << ar_size) - 32'd1);  // low size bits
+  // low ar_size bits set: used to size-align the start below. ar_size is the AXI BEAT size, not the
+  // 64B line/packet size - a narrow burst (ar_size < 6) has sub-line beats, and n_bytes needs the
+  // true beat span. SIZE_MAX = log2(AXI_DW/8) = 6 only caps ar_size; the mask tracks the runtime
+  // ar_size, and since 6 == line size it never clears above a line (so L0 is unaffected).
+  assign size_mask     = PAGE_LSB'((32'd1 << ar_size) - 32'd1);
   assign a_al          = ar_addr[PAGE_LSB-1:0] & ~size_mask;     // size-aligned start
   assign n_bytes       = (16'(ar_len) + 16'd1) << ar_size;       // beats * bytes/beat
   assign last_byte_adr = 16'(a_al) + n_bytes - 16'd1;            // last byte touched
