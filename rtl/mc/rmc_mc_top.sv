@@ -35,9 +35,13 @@
 // A per-rank rmc_mc_maint engine drives periodic all-bank refresh: it blocks new ACTs, waits for
 // every bank to drain to idle, then wins the L3 as top priority and runs tRFC.
 //
+// The L3 winner is encoded by a per-rank rmc_mc_dfi_ca into a DDR5 gear-1 CA command (dfi_cs_n +
+// dfi_address). ACT/RD/WR are 2-cycle on the CA bus, so the encoder's accept/ca_busy throttles the
+// issue rate: accept is the real grant feeding the decode and the arb/scoreboard aging.
+//
 // TODO (not here yet): the DQ-bus occupancy source still stubbed in the CA-mux (dq_free = 1), the
-// PHY update interface into the timing shadow, the rank demux + async req/compl FIFO boundary
-// upstream, and the DFI command fabric on the issue side.
+// PHY update interface into the timing shadow, the data-path fabric (out_idx/out_sptr, read/write
+// data buses), and the rank demux + async req/compl FIFO boundary upstream.
 
 import rmc_cfg_pkg::*;
 import rmc_mc_timing_pkg::*;
@@ -54,7 +58,8 @@ module rmc_mc_top #(
   localparam int PKT_W  = META_W + ADDR_W,
   localparam int PTR_W  = (DEPTH > 1) ? $clog2(DEPTH) : 1,
   localparam int GC_W   = 20,                // global cycle counter width (spec block #20)
-  localparam int TIMER_W = 11                // CSR timing-value width
+  localparam int TIMER_W = 11,               // CSR timing-value width
+  localparam int CA_W   = 14                 // DDR5 DFI CA bus width (CA[13:0])
 )(
   input  logic                 mclk,
   input  logic                 mreset,
@@ -73,7 +78,13 @@ module rmc_mc_top #(
   output logic [N_RANKS-1:0]              out_valid,
   output logic [N_RANKS-1:0]              out_is_read,
   output logic [N_RANKS-1:0][PKT_W-1:0]   out_packet,
-  output logic [N_RANKS-1:0][N_BANK-1:0]  out_bank_vector
+  output logic [N_RANKS-1:0][N_BANK-1:0]  out_bank_vector,
+
+  // per-rank DFI gear-1 command/address to the PHY (one CA command phase per cycle). The CA bus is
+  // per rank here (ranks are independent); a shared-bus cross-rank merge belongs to the rank-
+  // crossing layer, not built yet.
+  output logic [N_RANKS-1:0]              dfi_cs_n,
+  output logic [N_RANKS-1:0][CA_W-1:0]    dfi_address
 );
 
   // bank admit (one-hot per issued packet) and bank readiness, both per {rank,bank}. The TCAM
@@ -180,6 +191,8 @@ module rmc_mc_top #(
       logic [N_BG-1:0]   can_act_bg, can_cas_bg;
       logic              can_act_rank, can_cas_rank, can_rd_rank, can_wr_rank;
       logic [N_BANK-1:0] bank_out_op;                  // per-bank head CAS direction (0=rd, 1=wr)
+      logic [N_BANK-1:0][ROW_W-1:0] bank_out_row;      // per-bank ACT row payload
+      logic [N_BANK-1:0][COL_W-1:0] bank_out_col;      // per-bank CAS column payload
       logic [N_BANK-1:0] bank_idle;                    // per-bank precharged/idle (for refresh)
       logic              maint_pending, maint_done;    // rank refresh engine -> banks
       logic              maint_req;                     // rank refresh engine -> L3 priority
@@ -225,10 +238,12 @@ module rmc_mc_top #(
           .cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .out_op  (bank_out_op[b]),
+          .out_row (bank_out_row[b]),
+          .out_col (bank_out_col[b]),
           .maint_pending(maint_pending),
           .maint_done   (maint_done),
           .idle         (bank_idle[b])
-          // TODO: the rest of the issued payload (out_row/out_idx/out_col/out_sptr) -> DFI fabric.
+          // TODO: out_idx/out_sptr (read/write data-path tags) -> data fabric.
         );
       end
 
@@ -245,15 +260,16 @@ module rmc_mc_top #(
       // aging only advances on the path actually served - without a real consume the WRR collapses
       // to fixed lowest-index priority).
       logic                               sel_maint, sel_cas, sel_act, sel_pre;
+      logic                               accept, ca_busy;  // DFI issue grant / CA bus busy (2-cyc)
 
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_grp_arb
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act (
           .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0),
-          .grant_taken(sel_act & (act_bg_sel == BG_W'(bg))),
+          .grant_taken(sel_act & accept & (act_bg_sel == BG_W'(bg))),
           .grant_valid(act_grp_win[bg]), .grant_oh(), .grant_idx(act_grp_idx[bg]) );
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas (
           .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0),
-          .grant_taken(sel_cas & (cas_bg_sel == BG_W'(bg))),
+          .grant_taken(sel_cas & accept & (cas_bg_sel == BG_W'(bg))),
           .grant_valid(cas_grp_win[bg]), .grant_oh(), .grant_idx(cas_grp_idx[bg]) );
       end
 
@@ -270,10 +286,10 @@ module rmc_mc_top #(
       // turnaround at rank) is not built yet - it will mask act_rdy/cas_rdy at the bank inputs,
       // upstream of L1, so L2 here is final once that gate lands.
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
-        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act),
+        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act & accept),
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_l2 (
-        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(sel_cas),
+        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(sel_cas & accept),
         .grant_valid(cas_win), .grant_oh(), .grant_idx(cas_bg_sel) );
 
       assign act_bank = { act_bg_sel, act_grp_idx[act_bg_sel] };
@@ -313,21 +329,43 @@ module rmc_mc_top #(
                                   : sel_act ? act_bank
                                   :           pre0_idx;
 
-      // grant decode: the picked class drives a one-hot into its target bank; the others stay 0.
+      // --- DFI gear-1 command/address encoder ---
+      // Map the picked class to a DDR5 command and hand it, with the winner bank's row/col payload,
+      // to rmc_mc_dfi_ca. ACT/RD/WR are 2-cycle on the CA bus, so the encoder raises ca_busy for the
+      // 2nd beat and only pulses accept when a command is actually taken. accept is the true issue
+      // grant: it gates the grant decode and the arb/scoreboard feedback below, so a stalled command
+      // holds (bank fifo not popped, aging not advanced) until the bus frees.
+      localparam logic [2:0] KIND_NOP=3'd0, KIND_ACT=3'd1, KIND_RD=3'd2,
+                             KIND_WR=3'd3, KIND_PRE=3'd4, KIND_REF=3'd5;
+      wire [2:0] cmd_kind = sel_maint ? KIND_REF
+                          : sel_cas   ? (bank_out_op[cmd_bank] ? KIND_WR : KIND_RD)
+                          : sel_act   ? KIND_ACT
+                          : sel_pre   ? KIND_PRE
+                          :             KIND_NOP;
+
+      rmc_mc_dfi_ca #( .CA_W(CA_W), .ROW_W(ROW_W), .COL_W(11), .BG_W(BG_W), .BA_W(BANK_PER_BG_W) ) u_dfi (
+        .clk(mclk), .rst_n(mreset),
+        .cmd_valid(cmd_valid), .cmd_kind(cmd_kind),
+        .bg(cmd_bank[BANK_W-1 : BANK_PER_BG_W]), .ba(cmd_bank[BANK_PER_BG_W-1:0]),
+        .row(bank_out_row[cmd_bank]), .col(11'(bank_out_col[cmd_bank])),
+        .dfi_cs_n(dfi_cs_n[g]), .dfi_address(dfi_address[g]),
+        .ca_busy(ca_busy), .accept(accept)
+      );
+
+      // grant decode: the taken class drives a one-hot into its target bank; the others stay 0.
+      // Gated by accept so nothing advances while the CA bus is mid 2-cycle command.
       always_comb begin
         grant_act   = '0;
         grant_cas   = '0;
         grant_pre   = '0;
         grant_maint = '0;
-        if (sel_act)   grant_act[act_bank] = 1'b1;
-        if (sel_cas)   grant_cas[cas_bank] = 1'b1;
-        if (sel_pre)   grant_pre           = pre0_oh;
-        if (sel_maint) grant_maint         = '1;       // all-bank refresh: grant every bank
+        if (accept) begin
+          if (sel_act)   grant_act[act_bank] = 1'b1;
+          if (sel_cas)   grant_cas[cas_bank] = 1'b1;
+          if (sel_pre)   grant_pre           = pre0_oh;
+          if (sel_maint) grant_maint         = '1;     // all-bank refresh: grant every bank
+        end
       end
-
-      // grant_taken: the DFI consumes the driven command this cycle. No command fabric yet, so the
-      // winner is consumed as soon as it is picked (cmd_valid). TODO: gate on the DFI CA accept.
-      wire grant_taken = cmd_valid;
 
       // --- BG + rank timing scoreboards (feed the can_* gate above) ---
       // Grant events: per bank-group, any ACT/CAS grant to one of its banks; per rank, any ACT, the
@@ -363,7 +401,7 @@ module rmc_mc_top #(
         .clk(mclk), .rst_n(mreset), .gc(gc),
         .t_refi(tmg[g].t_refi), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
         .all_banks_idle(&bank_idle),
-        .maint_granted(sel_maint),
+        .maint_granted(sel_maint & accept),
         .maint_req(maint_req), .maint_pending(maint_pending), .maint_done(maint_done)
       );
 
