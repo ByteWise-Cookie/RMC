@@ -10,8 +10,8 @@ package rmc_cmd_pkg;
     CMD_PRE  = 3'd2,                          // rank, bg, ba   (single bank)
     CMD_MRW  = 3'd3,                          // rank, mra, mr_data
     CMD_MRR  = 3'd4,                          // rank, mra
-    CMD_RD   = 3'd5,                          // reserved: not encodable yet
-    CMD_WR   = 3'd6,                          // reserved: not encodable yet
+    CMD_RD   = 3'd5,                          // rank, bg, ba, col (not issued by the core yet)
+    CMD_WR   = 3'd6,                          // rank, bg, ba, col, partial (not issued yet)
     CMD_REF  = 3'd7                           // reserved: not encodable yet
   } cmd_kind_e;
 

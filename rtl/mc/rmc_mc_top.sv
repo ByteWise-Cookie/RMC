@@ -512,7 +512,7 @@ module rmc_mc_top #(
 
   rmc_ddr5_cmd_enc #( .RANK_W(RANK_W), .ROW_W(ROW_W), .COL_W(COL_W) ) u_enc (
     .cmd_valid(sel_valid), .cmd_kind(sel_kind), .cmd_rank(sel_rank), .cmd_bg(sel_bg), .cmd_ba(sel_ba),
-    .cmd_row(bank_row[arb_idx]), .cmd_col('0),
+    .cmd_row(bank_row[arb_idx]), .cmd_col('0), .cmd_wr_partial(1'b0),   // no column commands yet
     .cmd_mra(8'(mr_issue_addr)), .cmd_mr_data(8'(mr_issue_data)),
     .enc_valid(enc_valid), .enc_unsupported(), .enc_two_cycle(enc_two_cycle),
     .enc_rank(enc_rank), .enc_ca0(enc_ca0), .enc_ca1(enc_ca1)

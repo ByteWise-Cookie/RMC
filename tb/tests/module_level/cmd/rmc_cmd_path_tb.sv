@@ -5,7 +5,9 @@
 // DRAM-clock stream from the four phases, takes a command where CS_n is low, reads CA1 to learn
 // whether a second cycle follows (two clocks later in 2N), and recovers every field. It shares no
 // expressions with the encoder. Also: hand-written golden words, walking-one on every field, idle
-// and reset behaviour, back-to-back commands, and MRW identity with rmc_init_cmd.
+// and reset behaviour, back-to-back commands, and MRW identity with rmc_init_cmd. RD / WR are
+// also swept over every rank, bank group, bank and line index; the decoder rebuilds the DRAM column
+// address and expects 16 x the line index.
 //
 //   iverilog -g2012 -s rmc_cmd_path_tb -o /tmp/cmd.vvp rtl/mc/rmc_cmd_pkg.sv \
 //     rtl/mc/rmc_ddr5_cmd_enc.sv rtl/mc/rmc_dfi_cmd_pack.sv rtl/mc/rmc_init_cmd.sv \
@@ -18,7 +20,7 @@ module rmc_cmd_path_tb
 #(
   parameter int N_RANKS = 2
 );
-  localparam int RANK_W = (N_RANKS > 1) ? $clog2(N_RANKS) : 1, ROW_W = 18, COL_W = 10;
+  localparam int RANK_W = (N_RANKS > 1) ? $clog2(N_RANKS) : 1, ROW_W = 18, COL_W = 6;
 
   logic mclk = 0, mreset = 0;
   always #5 mclk = ~mclk;
@@ -30,6 +32,7 @@ module rmc_cmd_path_tb
   logic [1:0]        cmd_ba = '0;
   logic [ROW_W-1:0]  cmd_row = '0;
   logic [COL_W-1:0]  cmd_col = '0;
+  logic              cmd_wr_partial = 0;
   logic [7:0]        cmd_mra = '0, cmd_mr_data = '0;
   logic              enc_valid, enc_unsupported, enc_two_cycle;
   logic [RANK_W-1:0] enc_rank;
@@ -75,16 +78,27 @@ module rmc_cmd_path_tb
   // ------------------------------------------------------------------ what must appear
   logic              e_valid = 0;               // expectation for the mclk now on the pins
   cmd_kind_e         e_kind;
-  int                e_rank, e_bg, e_ba, e_row, e_mra, e_op;
+  int                e_rank, e_bg, e_ba, e_row, e_mra, e_op, e_col;
+  logic               e_partial;
+  int n_cas_sweep = 0;
   int n_kind [8];
   int n_b2b = 0, n_idle = 0, n_decoded = 0, n_unsup = 0;
   logic prev_cmd = 0, prev_cs3_low = 0;
 
   function automatic logic one_cmd_kind(input cmd_kind_e k);
-    return k == CMD_ACT || k == CMD_PRE || k == CMD_MRW || k == CMD_MRR;
+    return k == CMD_ACT || k == CMD_PRE || k == CMD_MRW || k == CMD_MRR || k == CMD_RD ||
+           k == CMD_WR;
   endfunction
 
   // ------------------------------------------------------------------ DRAM-side decoder
+  function automatic int dram_column(input logic [13:0] w, input logic is_rd);
+    int c;
+    c = 0;
+    for (int b = 3; b <= 10; b++) c += int'(w[b - 2]) << b;
+    if (is_rd) c += int'(w[0]) << 2;
+    return c;
+  endfunction
+
   task automatic check_pins();
     logic [13:0] w0, w1;
     logic two, any_low;
@@ -139,14 +153,33 @@ module rmc_cmd_path_tb
       if (int'(w0[12:5]) != e_mra) fail("MRR register address");
       if (w1[1:0] !== 2'b00) fail("MRR second cycle CA[1:0] must be low (note 25)");
       if (w1[10] !== 1'b0 || w1[9:2] !== 8'hFF || w1[13:11] !== 3'b111) fail("MRR V bits / CW");
+    end else if (w0[0] && !w0[1] && w0[2] && w0[3]) begin                   // RD (CA4 H) / WR (L)
+      int column;
+      if (e_kind != (w0[4] ? CMD_RD : CMD_WR)) fail("decoded RD / WR");
+      if (!two) fail("RD / WR are two cycles");
+      if (int'({w0[7], w0[6]}) != e_ba || int'({w0[10], w0[9], w0[8]}) != e_bg) fail("CAS bank");
+      if (w0[5] !== 1'b1) fail("CAS must use the default burst length");
+      if (w0[11] !== 1'b0 || w0[12] !== 1'b0 || w0[13] !== 1'b0 || w1[13] !== 1'b0) fail("CAS CID");
+      if (w1[10] !== 1'b1) fail("CAS must not auto-precharge");
+      if (w1[9] !== 1'b1 || w1[12] !== 1'b1) fail("CAS V bits");
+      // DRAM column address: C10..C3 on CA8..CA1; RD also sends C2 on CA0
+      column = dram_column(w1, w0[4]);
+      if (column != 16 * e_col) fail($sformatf("column %0d for line %0d", column, e_col));
+      if (w0[4]) begin
+        if (w1[11] !== 1'b1) fail("RD CA11 V bit");
+      end else begin
+        if (w1[0] !== 1'b1) fail("WR CA0 V bit");
+        if (w1[11] !== !e_partial) fail("WR_Partial");
+      end
     end else fail($sformatf("undecodable word %b", w0));
   endtask
 
   // present one cycle of input; check the pins one cycle later
-  task automatic drive(input logic v, input cmd_kind_e k, input int rank, input int bg, input int ba,
-                       input int row, input int mra, input int op);
+  task automatic apply(input logic v, input cmd_kind_e k, input int rank, input int bg, input int ba,
+                       input int row, input int mra, input int op, input int col, input logic partial);
     cmd_valid = v; cmd_kind = k; cmd_rank = RANK_W'(rank); cmd_bg = 3'(bg); cmd_ba = 2'(ba);
-    cmd_row = ROW_W'(row); cmd_mra = 8'(mra); cmd_mr_data = 8'(op); cmd_col = COL_W'($urandom);
+    cmd_row = ROW_W'(row); cmd_mra = 8'(mra); cmd_mr_data = 8'(op); cmd_col = COL_W'(col);
+    cmd_wr_partial = partial;
     #1;
     if (enc_valid !== (v && one_cmd_kind(k))) fail("enc_valid");
     if (enc_unsupported !== (v && !one_cmd_kind(k) && k != CMD_NONE)) fail("enc_unsupported");
@@ -154,8 +187,26 @@ module rmc_cmd_path_tb
     @(negedge mclk);
     e_valid = v && one_cmd_kind(k) && rank < N_RANKS;
     e_kind = k; e_rank = rank; e_bg = bg; e_ba = ba; e_row = row; e_mra = mra; e_op = op;
+    e_col = col; e_partial = partial;
     if (e_valid) n_kind[k]++;
     check_pins();
+  endtask
+
+  // column and partial flag random: commands that do not use them must ignore them
+  task automatic drive(input logic v, input cmd_kind_e k, input int rank, input int bg, input int ba,
+                       input int row, input int mra, input int op);
+    apply(v, k, rank, bg, ba, row, mra, op, int'($urandom % (1 << COL_W)), 1'($urandom));
+  endtask
+
+  task automatic golden_cas(input cmd_kind_e k, input int bg, input int ba, input int col,
+                            input logic partial, input logic [13:0] g0, input logic [13:0] g1,
+                            input string name);
+    cmd_valid = 1; cmd_kind = k; cmd_rank = '0; cmd_bg = 3'(bg); cmd_ba = 2'(ba);
+    cmd_col = COL_W'(col); cmd_wr_partial = partial; cmd_row = '1; cmd_mra = '1; cmd_mr_data = '1;
+    #1;
+    if (enc_ca0 !== g0 || enc_ca1 !== g1 || enc_two_cycle !== 1'b1 || enc_valid !== 1'b1)
+      fail($sformatf("golden %s: %b %b", name, enc_ca0, enc_ca1));
+    cmd_valid = 0; #1;
   endtask
 
   task automatic golden(input cmd_kind_e k, input int bg, input int ba, input int row, input int mra,
@@ -181,6 +232,13 @@ module rmc_cmd_path_tb
     golden(CMD_MRW, 0, 0, 0, 8'hA5, 8'h3C, 1,          14'b1_10100101_00101, 14'b111_0_11_00111100, "MRW");
     golden(CMD_MRR, 0, 0, 0, 8'h04, 8'hFF, 1,          14'b1_00000100_10101, 14'b111_0_11111111_00, "MRR");
 
+    golden_cas(CMD_RD, 3'b000, 2'b00, 6'h00, 0, 14'b000_000_00_1_11101, 14'b0_1111_0_000000_00, "RD zero");
+    golden_cas(CMD_RD, 3'b101, 2'b10, 6'h29, 0, 14'b000_101_10_1_11101, 14'b0_1111_0_101001_00, "RD");
+    golden_cas(CMD_RD, 3'b111, 2'b11, 6'h3F, 1, 14'b000_111_11_1_11101, 14'b0_1111_0_111111_00, "RD ones");
+    golden_cas(CMD_WR, 3'b000, 2'b00, 6'h00, 0, 14'b000_000_00_1_01101, 14'b0_1111_0_000000_01, "WR zero");
+    golden_cas(CMD_WR, 3'b101, 2'b10, 6'h29, 0, 14'b000_101_10_1_01101, 14'b0_1111_0_101001_01, "WR");
+    golden_cas(CMD_WR, 3'b101, 2'b10, 6'h29, 1, 14'b000_101_10_1_01101, 14'b0_1011_0_101001_01, "WR partial");
+
     // reset: pins idle even with a command presented
     cmd_valid = 1; cmd_kind = CMD_ACT;
     repeat (3) @(negedge mclk);
@@ -198,8 +256,19 @@ module rmc_cmd_path_tb
       end
     end
 
+    // RD and WR (full and partial): every rank, bank group, bank and line index, back to back
+    for (int r = 0; r < N_RANKS; r++)
+      for (int g = 0; g < 8; g++)
+        for (int a = 0; a < 4; a++)
+          for (int c = 0; c < (1 << COL_W); c++) begin
+            apply(1, CMD_RD, r, g, a, 0, 0, 0, c, 0);
+            apply(1, CMD_WR, r, g, a, 0, 0, 0, c, 0);
+            apply(1, CMD_WR, r, g, a, 0, 0, 0, c, 1);
+            n_cas_sweep += 3;
+          end
+
     // every pair of commands back to back, rank changing
-    for (i = 0; i < 4; i++) for (k_i = 0; k_i < 4; k_i++) begin
+    for (i = 0; i < 6; i++) for (k_i = 0; k_i < 6; k_i++) begin
       drive(1, cmd_kind_e'(1 + i), 0, $urandom%8, $urandom%4, $urandom & 18'h3FFFF, $urandom%256, $urandom%256);
       drive(1, cmd_kind_e'(1 + k_i), N_RANKS-1, $urandom%8, $urandom%4, $urandom & 18'h3FFFF, $urandom%256, $urandom%256);
     end
@@ -211,7 +280,7 @@ module rmc_cmd_path_tb
 
     // reset in the middle of traffic: idle at once (asynchronous), clean afterwards
     for (i = 0; i < 200; i++) begin
-      drive(1, cmd_kind_e'(1 + $urandom % 4), $urandom % N_RANKS, 1, 1, 5, 6, 7);
+      drive(1, cmd_kind_e'(1 + $urandom % 6), $urandom % N_RANKS, 1, 1, 5, 6, 7);
       #($urandom % 3) mreset = 0; #1;
       e_valid = 0; check_pins();
       @(negedge mclk); check_pins();
@@ -246,11 +315,13 @@ module rmc_cmd_path_tb
       i_go = 0;
     end
 
-    $display("N_RANKS=%0d act=%0d pre=%0d mrw=%0d mrr=%0d decoded=%0d back_to_back=%0d idle=%0d unsupported=%0d",
-             N_RANKS, n_kind[CMD_ACT], n_kind[CMD_PRE], n_kind[CMD_MRW], n_kind[CMD_MRR], n_decoded,
-             n_b2b, n_idle, n_unsup);
+    $display("N_RANKS=%0d act=%0d pre=%0d mrw=%0d mrr=%0d rd=%0d wr=%0d cas_sweep=%0d decoded=%0d back_to_back=%0d idle=%0d unsupported=%0d",
+             N_RANKS, n_kind[CMD_ACT], n_kind[CMD_PRE], n_kind[CMD_MRW], n_kind[CMD_MRR],
+             n_kind[CMD_RD], n_kind[CMD_WR], n_cas_sweep, n_decoded, n_b2b, n_idle, n_unsup);
     if (n_kind[CMD_ACT] < 4000 || n_kind[CMD_PRE] < 4000 || n_kind[CMD_MRW] < 4000 ||
-        n_kind[CMD_MRR] < 4000 || n_b2b < 5000 || n_idle < 5000 || n_unsup < 5000)
+        n_kind[CMD_MRR] < 4000 || n_kind[CMD_RD] < 4000 || n_kind[CMD_WR] < 4000 ||
+        n_cas_sweep != N_RANKS * 8 * 4 * (1 << COL_W) * 3 ||
+        n_b2b < 5000 || n_idle < 5000 || n_unsup < 3000)   // only REF is unsupported
       fail("coverage too low");
     if (errors == 0) $display("TEST PASSED");
     else             $display("TEST FAILED: %0d errors", errors);
