@@ -43,8 +43,10 @@ package rmc_cfg_pkg;
   parameter int N_BANK        = N_BG * N_BANK_PER_BG;   // banks per rank
 
   // address geometry  (TODO: set per gen / density)
-  parameter int ROW_W = 18;
-  parameter int COL_W = 10;
+  // 16 Gb x8, four per 32-bit subchannel. col is a 64-byte LINE index in the row, not a DRAM
+  // column address: a BL16 line covers 16 columns, so col = DRAM C[9:4].
+  parameter int ROW_W = 16;
+  parameter int COL_W = 6;
 
   // data / burst  (TODO: per gen)
   parameter int BL   = 16;   // burst length (DDR5 default)

@@ -3,10 +3,16 @@
 // index. In WRR mode the key is an internal aging counter: the winner resets to 0, every other
 // ready-but-waiting input ages up (saturating), so a starved input eventually wins - least-recently
 // -granted order. PRIORITY_EN=1 swaps the key for the external per-input prio (strict priority).
+//
+// NO STARVATION (WRR mode) needs the aging counter to be able to outrank every other input:
+// 2^WEIGHT_WIDTH - 1 >= INPUT_WIDTH - 1. With a narrower counter, several inputs saturate and the
+// low indices take all the ties (64 inputs with 3 bits: 56 of them are never granted). The default
+// width follows INPUT_WIDTH (at least 3); a narrower override is rejected. With the requirement
+// met, an input that stays ready is granted within (2^WEIGHT_WIDTH - 1) + INPUT_WIDTH taken grants.
 
 module rmc_mc_wrr_arb #(
   parameter int INPUT_WIDTH  = 4,                 // number of requesters
-  parameter int WEIGHT_WIDTH = 3,                 // aging-counter width (cap = all ones)
+  parameter int WEIGHT_WIDTH = (INPUT_WIDTH > 8) ? $clog2(INPUT_WIDTH) : 3,  // aging-counter width
   parameter int PRIO_WIDTH   = 3,                 // per-input priority level width
   parameter bit PRIORITY_EN  = 1'b0,              // 1 = strict priority on prio, 0 = aging WRR
   localparam int SEL_W = (INPUT_WIDTH > 1) ? $clog2(INPUT_WIDTH) : 1,
@@ -23,6 +29,10 @@ module rmc_mc_wrr_arb #(
   output logic [INPUT_WIDTH-1:0]                   grant_oh,      // winner one-hot
   output logic [SEL_W-1:0]                         grant_idx      // winner index
 );
+
+  if (!PRIORITY_EN && ((1 << WEIGHT_WIDTH) < INPUT_WIDTH)) begin : g_width_check
+    $error("rmc_mc_wrr_arb: WEIGHT_WIDTH too small for INPUT_WIDTH, inputs would starve");
+  end
 
   // the key each input is ranked by: external prio in priority mode, internal age in WRR mode
   logic [INPUT_WIDTH-1:0][KEY_W-1:0] key;
