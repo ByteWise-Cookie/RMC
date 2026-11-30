@@ -4,7 +4,7 @@
 // (REFsb), RFM and ZQ are later. Timers use the same gc timestamp scheme as the scoreboards (no
 // down-counters): deadlines are absolute gc values, eligibility a wrap-safe sign compare.
 //
-// Flow: a tREFI tick raises a pending-refresh credit (postponement allowed, saturating). While a
+// A tREFI tick raises a pending-refresh credit (postponement allowed, saturating). While a
 // refresh is pending the engine asserts maint_pending, which tells every bank to stop activating,
 // drain and precharge. Once all banks report idle it raises maint_req to the L3 CA-mux (refresh is
 // top priority); when the mux consumes it (maint_granted) a tRFC timer runs, then maint_done pulses

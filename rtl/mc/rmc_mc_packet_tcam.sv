@@ -100,14 +100,14 @@ module rmc_mc_packet_tcam #(
   logic [PTR_W-1:0]    dependant_ptr [DEPTH];   // complement index this entry waits behind (cam_hit_ptr)
   logic                in_stage      [DEPTH];   // dep is a complement STAGING packet (incoming slot), not committed
 
-  // ---- occupancy / full (full = every slot valid) ----
+  // occupancy / full (full = every slot valid)
   logic full;
   always_comb begin
     full = 1'b1;
     for (int i = 0; i < DEPTH; i++) if (!valid_vector[i]) full = 1'b0;
   end
 
-  // ---- intake skid (S0) ----
+  // intake skid (S0)
   logic             s0_valid;
   logic [PKT_W-1:0] s0_pkt;
   wire  s1_ready  = ~full;                        // table has a free slot
@@ -126,7 +126,7 @@ module rmc_mc_packet_tcam #(
   assign q_search = p_adr(s0_pkt);
   assign q_valid  = s0_valid;
 
-  // ---- issue: pick one READY entry ----
+  // issue: pick one READY entry
   // can_drain[i] = this entry's bank can accept a command (bank decoded once at intake).
   // ready[i]     = occupied & no pending ordering dependency & can_drain.
   logic [DEPTH-1:0] can_drain;
@@ -163,7 +163,7 @@ module rmc_mc_packet_tcam #(
     if (read_fire) bank_valid_vector[bank_id[rd_sel]] = 1'b1;
   end
 
-  // ---- complement search answer (combinational) ----
+  // complement search answer (combinational)
   // Search committed entries AND our own staging reg: the complement may still be holding a
   // same-line packet in its skid that has not yet reached phy_cam, and that packet is the NEWEST
   // of all, so it wins the pointer. It is only reported when it commits this cycle (s0_fire), so

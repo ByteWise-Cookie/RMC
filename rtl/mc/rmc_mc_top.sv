@@ -247,7 +247,7 @@ module rmc_mc_top #(
         );
       end
 
-      // --- command arbitration (per rank) ---
+      // command arbitration, per rank
       // ACT/CAS: two-level weighted RR - inside each bank-group over its N_BANK_PER_BG banks, then
       // across the N_BG group-winners -> one ACT and one CAS winner / rank. (aging-WRR mode: prio
       // unused; grant_taken is the DFI accept from the L3 CA-mux, qualified to the served path.)
@@ -280,11 +280,10 @@ module rmc_mc_top #(
       // The group arb already resolved the winning lane inside each group, so the L2 output carries
       // that lane beside the group select - the winner bank is the full index { bg_sel, lane } =
       // bg_sel*N_BANK_PER_BG + lane, which matches the b/N_BANK_PER_BG : b%N_BANK_PER_BG split the
-      // banks were collected on. Downstream gets the whole bank, no second lookup.
+      // banks were collected on, so downstream has the whole bank without a second lookup.
       //
-      // NOTE: the rank-scope can_* gate (BG + rank scoreboards: tCCD_L/tRRD_L at BG, tFAW/tRRD_S/
-      // turnaround at rank) is folded into each bank's can_act/can_cas in the g_bank loop above, so
-      // act_rdy/cas_rdy already honour it upstream of L1 and L2 here is final.
+      // The rank-scope can_* gate (BG + rank scoreboards) is already folded into each bank's
+      // can_act/can_cas up in the g_bank loop, so act_rdy/cas_rdy honour it before L1 - L2 is final.
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
         .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act & accept),
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
@@ -308,7 +307,7 @@ module rmc_mc_top #(
         .g1_valid(pre1_win), .g1_oh(pre1_oh), .g1_idx(pre1_idx)
       );
 
-      // --- L3: cross-class CA-mux (one command / rank / cycle on the DFI CA bus) ---
+      // L3 cross-class CA-mux: one command per rank per cycle onto the CA bus
       // The three class paths above each resolve a winner; only one command can be driven per cycle.
       // Fixed priority: maintenance (REF/RFM) > CAS > ACT > PRE. CAS is further gated by the DQ data
       // bus being free (a prior CAS's data must have drained), so a blocked CAS yields to ACT/PRE
@@ -329,7 +328,7 @@ module rmc_mc_top #(
                                   : sel_act ? act_bank
                                   :           pre0_idx;
 
-      // --- DFI gear-1 command/address encoder ---
+      // DFI gear-1 command/address encoder
       // Map the picked class to a DDR5 command and hand it, with the winner bank's row/col payload,
       // to rmc_mc_dfi_ca. ACT/RD/WR are 2-cycle on the CA bus, so the encoder raises ca_busy for the
       // 2nd beat and only pulses accept when a command is actually taken. accept is the true issue
@@ -367,7 +366,7 @@ module rmc_mc_top #(
         end
       end
 
-      // --- BG + rank timing scoreboards (feed the can_* gate above) ---
+      // BG + rank timing scoreboards, feeding the can_* gate above
       // Grant events: per bank-group, any ACT/CAS grant to one of its banks; per rank, any ACT, the
       // granted CAS split by direction (via the winner bank's head op), and a refresh (maint grant).
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_bg_sb
@@ -394,7 +393,7 @@ module rmc_mc_top #(
         .can_rd_rank (can_rd_rank),  .can_wr_rank (can_wr_rank)
       );
 
-      // --- maintenance engine (periodic all-bank refresh) ---
+      // maintenance engine: periodic all-bank refresh
       // Drives maint_pending/maint_done to the banks and maint_req into the L3 priority. sel_maint
       // is the grant consume (refresh is top priority, so a request is served the cycle it drains).
       rmc_mc_maint #( .GC_W(GC_W), .REFI_W(14), .RFC_W(RFC_W) ) u_maint (
