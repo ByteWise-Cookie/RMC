@@ -17,7 +17,7 @@
 //   ACT, CAS : L1 weighted RR per bank-group over its N_BANK_PER_BG banks -> one winner / group,
 //              then an L2 WRR across the N_BG group winners -> one bank / rank. L2 carries the
 //              group's winning lane beside the select, so the winner is the full bank { bg, lane }.
-//              Still upstream of the rank-scope can_* gate (BG + rank scoreboards, not built yet).
+//              The bank ready inputs are already masked by the three-level can_* timing gate below.
 //   PRE      : a pick-2 over all N_BANK banks (not weighted) -> two precharge winners / rank.
 //
 // Grouping ACT/CAS this way keeps same-bank-group spacing (tCCD_L / tRRD_L) and cross-group rotation
@@ -250,7 +250,7 @@ module rmc_mc_top #(
       // --- command arbitration (per rank) ---
       // ACT/CAS: two-level weighted RR - inside each bank-group over its N_BANK_PER_BG banks, then
       // across the N_BG group-winners -> one ACT and one CAS winner / rank. (aging-WRR mode: prio
-      // unused; grant_taken is the DFI consume - tied off until the command fabric lands.)
+      // unused; grant_taken is the DFI accept from the L3 CA-mux, qualified to the served path.)
       logic [N_BG-1:0]                    act_grp_win, cas_grp_win;
       logic [N_BG-1:0][BANK_PER_BG_W-1:0] act_grp_idx, cas_grp_idx;
       logic                               act_win, cas_win;
@@ -283,8 +283,8 @@ module rmc_mc_top #(
       // banks were collected on. Downstream gets the whole bank, no second lookup.
       //
       // NOTE: the rank-scope can_* gate (BG + rank scoreboards: tCCD_L/tRRD_L at BG, tFAW/tRRD_S/
-      // turnaround at rank) is not built yet - it will mask act_rdy/cas_rdy at the bank inputs,
-      // upstream of L1, so L2 here is final once that gate lands.
+      // turnaround at rank) is folded into each bank's can_act/can_cas in the g_bank loop above, so
+      // act_rdy/cas_rdy already honour it upstream of L1 and L2 here is final.
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
         .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act & accept),
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
