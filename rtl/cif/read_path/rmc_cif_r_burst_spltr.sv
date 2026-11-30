@@ -288,26 +288,29 @@ module rmc_cif_r_burst_spltr #(
         .ROB_DEPTH (ROB_DEPTH), .MAX_PKTS (MAX_PKTS), .AXI_AW (AXI_AW),
         .N_SLOTS (N_SLOTS), .QUEUE_DEPTH (QUEUE_DEPTH)
       ) u_ch (
+        // inputs
         .aclk, .aresetn,
         .ch_id              (CH_W'(c)),
         .addr_map           (addr_map),
         .cfg_n_ch_log2      (cfg_n_ch_log2),
-        .rd_ptr             (eng_rd[c]),
         .entry_valid        (eng_rd[c] != alloc_ptr),
         .e_base             (q_base[eng_ri[c]]),
         .e_ch_pkts          (q_ch_pkts[eng_ri[c]][c]),
         .e_rob_idx          (q_rob[eng_ri[c]]),
         .e_ch_done          (q_done[eng_ri[c]][c]),
+        .pkt_ready          (pkt_ready[c]),
+        .free_valid         (free_valid[c]),
+        .free_burst         (free_burst[c]),
+
+        // outputs
+        .rd_ptr             (eng_rd[c]),
         .set_done           (eng_set_done[c]),
         .head_ptr_we        (eng_head_we[c]),
         .head_ptr           (eng_head[c]),
         .pkt_valid          (pkt_valid[c]),
-        .pkt_ready          (pkt_ready[c]),
         .pkt_rob_idx        (pkt_rob_idx[c]),
         .pkt_daddr          (pkt_daddr[c]),
         .pkt_dbuf_adr       (pkt_dbuf_adr[c]),
-        .free_valid         (free_valid[c]),
-        .free_burst         (free_burst[c]),
         .idle               (eng_idle[c])
       );
     end

@@ -108,12 +108,15 @@ module rmc_cif_r_burst_spltr_ch #(
   logic [SLOT_W-1:0] dbuf_ptr;       // = frptr write_in_ptr (slot for this packet)
   logic              slot_ready;     // = frptr sram_ready
   rmc_cif_frptr #(.N_SLOTS (N_SLOTS)) u_frptr (
+    // inputs
     .aclk, .aresetn,
-    .write_in_ptr (dbuf_ptr),
-    .sram_ready   (slot_ready),
     .alloc        (fire),
     .free_valid   (free_valid),
-    .free_burst   (free_burst)
+    .free_burst   (free_burst),
+
+    // outputs
+    .write_in_ptr (dbuf_ptr),
+    .sram_ready   (slot_ready)
   );
 
   // Lowest set bit index of a 64-line mask (scan high->low so the lowest index wins).
@@ -156,8 +159,11 @@ module rmc_cif_r_burst_spltr_ch #(
   logic [CH_W-1:0]      daddr_ch_unused;
   logic [PKT_OFF_W-1:0] daddr_off_unused;
   rmc_cif_addrmap #(.AXI_AW(AXI_AW), .DADDR_W(DADDR_W)) u_map (
+    // inputs
     .sys_addr (line_byte(sel_i)),
     .addr_map (addr_map),
+
+    // outputs
     .daddr    (pkt_daddr),
     .ch       (daddr_ch_unused),
     .offset   (daddr_off_unused)

@@ -112,16 +112,24 @@ module rmc_cif #(
   assign addr_map = default_addr_map();
 
   rmc_cif_addrmap #(.AXI_AW (AXI_AW), .DADDR_W (DADDR_W)) u_addrmap_aw (
-    .sys_addr (awaddr), .addr_map (addr_map), .daddr (aw_daddr), .ch (aw_ch), .offset (aw_off));
+    .sys_addr (awaddr), .addr_map (addr_map),                        // in
+
+    .daddr (aw_daddr), .ch (aw_ch), .offset (aw_off));               // out
   rmc_cif_addrmap #(.AXI_AW (AXI_AW), .DADDR_W (DADDR_W)) u_addrmap_ar (
-    .sys_addr (araddr), .addr_map (addr_map), .daddr (ar_daddr), .ch (ar_ch), .offset (ar_off));
+    .sys_addr (araddr), .addr_map (addr_map),                        // in
+
+    .daddr (ar_daddr), .ch (ar_ch), .offset (ar_off));               // out
 
   // request validator: address ok(1)/err(0) ahead of the ROB
   logic aw_ok, ar_ok;
   rmc_cif_reqvalidator #(.AXI_AW(AXI_AW)) u_val_aw (
-    .req_addr (awaddr), .req_len (awlen), .req_size (awsize), .req_ok (aw_ok));
+    .req_addr (awaddr), .req_len (awlen), .req_size (awsize),        // in
+
+    .req_ok (aw_ok));                                                // out
   rmc_cif_reqvalidator #(.AXI_AW(AXI_AW)) u_val_ar (
-    .req_addr (araddr), .req_len (arlen), .req_size (arsize), .req_ok (ar_ok));
+    .req_addr (araddr), .req_len (arlen), .req_size (arsize),        // in
+
+    .req_ok (ar_ok));                                                // out
   // TODO: distinguish DECERR (unmapped) from SLVERR; for now any fail -> SLVERR
   wire [1:0] aw_err = aw_ok ? 2'b00 : 2'b10;
 
@@ -171,11 +179,12 @@ module rmc_cif #(
   rmc_cif_r_burst_spltr #(
     .ROB_DEPTH (ROB_DEPTH), .MAX_PKTS (MAX_PKTS), .AXI_AW (AXI_AW), .N_SLOTS (N_RDB)
   ) u_rseg (
-    .aclk (aclk), .aresetn (aresetn),
+    // inputs
+    .aclk           (aclk),
+    .aresetn        (aresetn),
     .addr_map       (addr_map),
     .cfg_n_ch_log2  (R_NCH_LOG_W'(CH_W)),
     .ar_valid       (arvalid),
-    .ar_ready       (arready),
     .ar_id          (arid),
     .ar_addr        (araddr),
     .ar_len         (arlen),
@@ -183,6 +192,12 @@ module rmc_cif #(
     .ar_validated   (ar_ok),
     .rob_free       (ar_rrob_rdy),
     .rob_idx        (ar_rob_idx),
+    .pkt_ready      (async_mc_rd_req_ready),
+    .free_valid     ({N_CH{rd_retire}}),              // RD-SRAM free: release each channel's run at retire
+    .free_burst     (rsp_npkts_ch),
+
+    // outputs
+    .ar_ready       (arready),
     .admit_valid    (ar_admit_valid),
     .admit_id       (ar_admit_id),
     .admit_validated(ar_admit_validated),
@@ -193,15 +208,10 @@ module rmc_cif #(
     .admit_base_ch  (ar_admit_base_ch),
     .admit_ch_mask  (ar_admit_ch_mask),
     .admit_npkts_ch (ar_admit_npkts_ch),
-    // packets out, one stream per channel -> read request FIFO per channel
-    .pkt_valid      (async_mc_rd_req_valid),
-    .pkt_ready      (async_mc_rd_req_ready),
+    .pkt_valid      (async_mc_rd_req_valid),          // packets out, one stream per channel
     .pkt_rob_idx    (async_mc_rd_req_rob_index),
     .pkt_daddr      (async_mc_rd_req_daddr),
     .pkt_dbuf_adr   (async_mc_rd_req_slot),
-    // RD-SRAM free: at retire release each channel's run (count from rrob)
-    .free_valid     ({N_CH{rd_retire}}),
-    .free_burst     (rsp_npkts_ch),
     .seg_last       (ar_seg_last),
     .seg_rob_idx    (ar_seg_rob_idx),
     .seg_head_ptr   (ar_seg_head_ptr),
@@ -212,7 +222,9 @@ module rmc_cif #(
   rmc_cif_rrob #(
     .ROB_DEPTH (ROB_DEPTH), .MAX_PKTS (MAX_PKTS), .AXI_IDW (AXI_IDW), .N_SLOTS (N_RDB)
   ) u_rrob (
-    .aclk (aclk), .aresetn (aresetn),
+    // inputs
+    .aclk           (aclk),
+    .aresetn        (aresetn),
     .cmpl_valid     (async_mc_rd_cmpl_valid),
     .cmpl_rob_index (async_mc_rd_cmpl_rob_index),
     .cmpl_err       (async_mc_rd_cmpl_err),
@@ -224,13 +236,15 @@ module rmc_cif #(
     .ADMIT_SIZE     (3'(ar_admit_size)),
     .ADMIT_BASE_CH  (ar_admit_base_ch),
     .A_ID_VALID     (ar_admit_valid),
-    .A_ID_READY     (ar_rrob_rdy),
-    .ROB_IDX        (ar_rob_idx),
     .SEG_LAST       (ar_seg_last),
     .SEG_ROB_IDX    (ar_seg_rob_idx),
     .SEG_HEAD_PTR   (ar_seg_head_ptr),
-    .RESP_VALID     (rsp_valid),
     .RESP_READY     (rsp_ready),
+
+    // outputs
+    .A_ID_READY     (ar_rrob_rdy),
+    .ROB_IDX        (ar_rob_idx),
+    .RESP_VALID     (rsp_valid),
     .RESP_ID        (rsp_id),
     .RESP_RESP      (rsp_resp),
     .RESP_HEAD_PTR  (rsp_head_ptr),
@@ -243,11 +257,12 @@ module rmc_cif #(
 
   // read-response assembler -> R channel
   rmc_cif_r_resp #(.AXI_IDW (AXI_IDW), .N_RDB (N_RDB)) u_r_resp (
-    .aclk (aclk), .aresetn (aresetn),
+    // inputs
+    .aclk          (aclk),
+    .aresetn       (aresetn),
     .addr_map      (addr_map),
     .cfg_n_ch_log2 (R_NCH_LOG_W'(CH_W)),
     .resp_valid    (rsp_valid),
-    .resp_ready    (rsp_ready),
     .resp_id       (rsp_id),
     .resp_resp     (rsp_resp),
     .resp_head_ptr (rsp_head_ptr),
@@ -255,13 +270,23 @@ module rmc_cif #(
     .resp_addr_lo  (rsp_addr_lo),
     .resp_len      (rsp_len),
     .resp_size     (rsp_size),
+    .rdb_dout      (rdb_dout),
+    .rready        (rready),
+
+    // outputs
+    .resp_ready    (rsp_ready),
     .rdb_re        (rdb_re),
     .rdb_addr      (rdb_addr),
-    .rdb_dout      (rdb_dout),
-    .rid (rid), .rdata (rdata), .rresp (rresp), .rlast (rlast), .rvalid (rvalid), .rready (rready)
+    .rid           (rid),
+    .rdata         (rdata),
+    .rresp         (rresp),
+    .rlast         (rlast),
+    .rvalid        (rvalid)
   );
 
+  // ========================================================================
   // WRITE PATH
+  // ========================================================================
   // AW request buffer (sole consumer = the write splitter)
   logic                aw_buf_valid, aw_buf_pop, aw_buf_full;
   logic [AXI_IDW-1:0]  aw_buf_id;
@@ -271,10 +296,13 @@ module rmc_cif #(
   logic [1:0]          aw_buf_err;
   assign awready = ~aw_buf_full;
   rmc_cif_aw_reqbuf #(.DEPTH (ROB_DEPTH), .AXI_AW (AXI_AW), .AXI_IDW (AXI_IDW)) u_aw_reqbuf (
+    // inputs
     .aclk (aclk), .aresetn (aresetn),
     .push (awvalid & awready), .in_id (awid), .in_addr (awaddr), .in_len (awlen),
-    .in_size (awsize), .in_err (aw_err), .full (aw_buf_full),
-    .valid (aw_buf_valid), .pop (aw_buf_pop),
+    .in_size (awsize), .in_err (aw_err), .pop (aw_buf_pop),
+
+    // outputs
+    .full (aw_buf_full), .valid (aw_buf_valid),
     .out_id (aw_buf_id), .out_addr (aw_buf_addr), .out_len (aw_buf_len),
     .out_size (aw_buf_size), .out_err (aw_buf_err)
   );
@@ -284,10 +312,14 @@ module rmc_cif #(
   logic [AXI_DW-1:0]   w_fifo_mdata;
   logic [STRB_W-1:0]   w_fifo_mstrb;
   rmc_cif_w_data_fifo #(.DEPTH (8)) u_w_data_fifo (
+    // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .s_valid (wvalid), .s_ready (wready), .s_wdata (wdata), .s_wstrb (wstrb), .s_wlast (wlast),
-    .m_valid (w_fifo_mvalid), .m_ready (w_fifo_mready),
-    .m_wdata (w_fifo_mdata), .m_wstrb (w_fifo_mstrb), .m_wlast (w_fifo_mlast)
+    .s_valid (wvalid), .s_wdata (wdata), .s_wstrb (wstrb), .s_wlast (wlast),
+    .m_ready (w_fifo_mready),
+
+    // outputs
+    .s_ready (wready),
+    .m_valid (w_fifo_mvalid), .m_wdata (w_fifo_mdata), .m_wstrb (w_fifo_mstrb), .m_wlast (w_fifo_mlast)
   );
 
   // write ROB handoff + retire nets
@@ -327,9 +359,10 @@ module rmc_cif #(
   rmc_cif_w_burst_spltr #(
     .ROB_DEPTH (ROB_DEPTH), .MAX_PKTS (MAX_PKTS), .AXI_AW (AXI_AW), .AXI_IDW (AXI_IDW)
   ) u_w_burst_spltr (
-    .aclk (aclk), .aresetn (aresetn),
+    // inputs
+    .aclk                 (aclk),
+    .aresetn              (aresetn),
     .aw_request_valid     (aw_buf_valid),
-    .burst_splitter_ready (aw_buf_pop),
     .aw_id                (aw_buf_id),
     .aw_len               (aw_buf_len),
     .aw_size              (aw_buf_size),
@@ -338,6 +371,11 @@ module rmc_cif #(
     .addr_map             (addr_map),
     .rob_idx_in           (w_rob_idx),
     .rob_free             (w_rob_free),
+    .drain_done           (w_drain_done),
+    .ld_ready             (w_ld_ready),
+
+    // outputs
+    .burst_splitter_ready (aw_buf_pop),
     .admit_valid          (w_admit_valid),
     .admit_id             (w_admit_id),
     .admit_resp           (w_admit_resp),
@@ -348,32 +386,34 @@ module rmc_cif #(
     .skip                 (w_skip),
     .stage_len            (w_stage_len),
     .stage_size           (w_stage_size),
-    .drain_done           (w_drain_done),
     .ld_valid             (w_ld_valid),
-    .ld_ready             (w_ld_ready),
     .ld_ch                (w_ld_ch),
     .ld_daddr             (w_ld_daddr),
     .ld_rob_idx           (w_ld_rob_idx)
   );
 
   rmc_cif_w_accum u_w_accum (
+    // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .wvalid (w_fifo_mvalid), .wready (w_fifo_mready),
-    .wdata (w_fifo_mdata), .wstrb (w_fifo_mstrb), .wlast (w_fifo_mlast),
+    .wvalid (w_fifo_mvalid), .wdata (w_fifo_mdata), .wstrb (w_fifo_mstrb), .wlast (w_fifo_mlast),
     .stage_en (w_stage_en), .skip (w_skip), .stage_len (w_stage_len), .stage_size (w_stage_size),
-    .drain_done (w_drain_done),
-    .stage_valid (w_stage_valid), .take (w_take),
+    .take (w_take),
+
+    // outputs
+    .wready (w_fifo_mready), .drain_done (w_drain_done), .stage_valid (w_stage_valid),
     .write_data (w_write_data), .write_data_strobe (w_write_strobe)
   );
 
   rmc_cif_w_pkt_gen #(.ROB_DEPTH (ROB_DEPTH), .N_SLOTS (N_WDB)) u_w_pkt_gen (
+    // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .ld_valid (w_ld_valid), .ld_ready (w_ld_ready),
-    .ld_ch (w_ld_ch), .ld_daddr (w_ld_daddr), .ld_rob_idx (w_ld_rob_idx),
-    .stage_valid (w_stage_valid), .take (w_take),
-    .write_in_ptr (w_write_in_ptr), .sram_ready (w_sram_ready), .alloc (w_alloc),
-    .wr_en (w_wr_en),
+    .ld_valid (w_ld_valid), .ld_ch (w_ld_ch), .ld_daddr (w_ld_daddr), .ld_rob_idx (w_ld_rob_idx),
+    .stage_valid (w_stage_valid),
+    .write_in_ptr (w_write_in_ptr), .sram_ready (w_sram_ready),
     .req_fifo_ready   (async_mc_wr_req_ready),
+
+    // outputs
+    .ld_ready (w_ld_ready), .take (w_take), .alloc (w_alloc), .wr_en (w_wr_en),
     .packet_valid     (async_mc_wr_req_valid),
     .packet_rob_index (async_mc_wr_req_rob_index[0]),   // shared payload, fanned per channel below
     .packet_daddr     (async_mc_wr_req_daddr[0]),
@@ -390,12 +430,15 @@ module rmc_cif #(
   // per-channel WD-SRAM slot rings (frptr); free the run at B retire
   for (genvar c = 0; c < N_CH; c++) begin : g_wfrptr
     rmc_cif_frptr #(.N_SLOTS (N_WDB)) u_frptr (
+      // inputs
       .aclk (aclk), .aresetn (aresetn),
-      .write_in_ptr (w_write_in_ptr[c]),
-      .sram_ready   (w_sram_ready[c]),
       .alloc        (w_alloc[c]),
       .free_valid   (wr_retire),
-      .free_burst   (w_rsp_npkts_ch[c])
+      .free_burst   (w_rsp_npkts_ch[c]),
+
+      // outputs
+      .write_in_ptr (w_write_in_ptr[c]),
+      .sram_ready   (w_sram_ready[c])
     );
   end
 
@@ -411,20 +454,24 @@ module rmc_cif #(
 
   // write ROB
   rmc_cif_wrob #(.ROB_DEPTH (ROB_DEPTH), .MAX_PKTS (MAX_PKTS), .AXI_IDW (AXI_IDW)) u_wrob (
-    .aclk (aclk), .aresetn (aresetn),
+    // inputs
+    .aclk           (aclk),
+    .aresetn        (aresetn),
     .cmpl_valid     (async_mc_wr_cmpl_valid),
     .cmpl_rob_index (async_mc_wr_cmpl_rob_index),
     .cmpl_err       (async_mc_wr_cmpl_err),
-    .ROB_IDX        (w_rob_idx),
-    .rob_free       (w_rob_free),
     .admit_valid    (w_admit_valid),
     .admit_id       (w_admit_id),
     .admit_resp     (w_admit_resp),
     .SEG_LAST       (w_seg_last),
     .SEG_ROB_IDX    (w_seg_rob_idx),
     .SEG_NPKTS_CH   (w_seg_npkts_ch),
-    .RESP_VALID     (w_rsp_valid),
     .RESP_READY     (w_rsp_ready),
+
+    // outputs
+    .ROB_IDX        (w_rob_idx),
+    .rob_free       (w_rob_free),
+    .RESP_VALID     (w_rsp_valid),
     .RESP_ID        (w_rsp_id),
     .RESP_RESP      (w_rsp_resp),
     .RESP_NPKTS_CH  (w_rsp_npkts_ch)
@@ -432,9 +479,12 @@ module rmc_cif #(
 
   // B response assembler
   rmc_cif_w_resp #(.AXI_IDW (AXI_IDW)) u_w_resp (
+    // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .RESP_VALID (w_rsp_valid), .RESP_READY (w_rsp_ready), .RESP_ID (w_rsp_id), .RESP_RESP (w_rsp_resp),
-    .bvalid (bvalid), .bready (bready), .bid (bid), .bresp (bresp)
+    .RESP_VALID (w_rsp_valid), .RESP_ID (w_rsp_id), .RESP_RESP (w_rsp_resp), .bready (bready),
+
+    // outputs
+    .RESP_READY (w_rsp_ready), .bvalid (bvalid), .bid (bid), .bresp (bresp)
   );
 
 endmodule : rmc_cif

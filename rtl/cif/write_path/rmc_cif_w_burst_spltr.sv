@@ -98,8 +98,11 @@ module rmc_cif_w_burst_spltr #(
   wire [CH_W-1:0]    w_ch;
   wire [DADDR_W-1:0] w_daddr;
   rmc_cif_addrmap #(.AXI_AW (AXI_AW), .DADDR_W (DADDR_W)) u_amap (
+    // inputs
     .sys_addr (line_addr),
     .addr_map (addr_map),
+
+    // outputs
     .daddr    (w_daddr),
     .ch       (w_ch),
     .offset   (/* unused: byte-in-line, mask is in WD-SRAM */)
