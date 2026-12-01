@@ -73,7 +73,20 @@ SRC_packet_tcam := ../rtl/mc/rmc_mc_packet_tcam.sv ../rtl/mc/rmc_mc_wlre.sv
 TB_packet_tcam  := tests/module_level/packet_tcam/rmc_mc_packet_tcam_tb.sv
 TOP_packet_tcam := rmc_mc_packet_tcam_tb
 
-BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank packet_tcam
+SRC_addrmap := ../rtl/cif/cif_utils/rmc_cif_addrmap.sv
+TB_addrmap  := tests/module_level/addrmap/rmc_cif_addrmap_tb.sv
+TOP_addrmap := rmc_cif_addrmap_tb
+
+SRC_reqvalidator := ../rtl/cif/cif_utils/rmc_cif_reqvalidator.sv
+TB_reqvalidator  := tests/module_level/reqvalidator/rmc_cif_reqvalidator_tb.sv
+TOP_reqvalidator := rmc_cif_reqvalidator_tb
+
+SRC_frptr := ../rtl/cif/cif_utils/rmc_cif_frptr.sv
+TB_frptr  := tests/module_level/frptr/rmc_cif_frptr_tb.sv
+TOP_frptr := rmc_cif_frptr_tb
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank packet_tcam \
+          addrmap reqvalidator frptr
 
 BLK ?= wrr_arb
 
