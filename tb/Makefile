@@ -94,7 +94,7 @@ TB_w_data_fifo  := tests/module_level/w_data_fifo/rmc_cif_w_data_fifo_tb.sv
 TOP_w_data_fifo := rmc_cif_w_data_fifo_tb
 
 BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank packet_tcam \
-          addrmap reqvalidator frptr aw_reqbuf w_data_fifo w_accum w_pkt_gen w_resp w_burst_spltr
+          addrmap reqvalidator frptr aw_reqbuf w_data_fifo w_accum w_pkt_gen w_resp w_burst_spltr wrob
 
 SRC_w_accum := ../rtl/cif/write_path/rmc_cif_w_accum.sv
 TB_w_accum  := tests/module_level/w_accum/rmc_cif_w_accum_tb.sv
@@ -111,6 +111,10 @@ TOP_w_resp := rmc_cif_w_resp_tb
 SRC_w_burst_spltr := ../rtl/cif/write_path/rmc_cif_w_burst_spltr.sv ../rtl/cif/cif_utils/rmc_cif_addrmap.sv
 TB_w_burst_spltr  := tests/module_level/w_burst_spltr/rmc_cif_w_burst_spltr_tb.sv
 TOP_w_burst_spltr := rmc_cif_w_burst_spltr_tb
+
+SRC_wrob := ../rtl/cif/write_path/rmc_cif_wrob.sv
+TB_wrob  := tests/module_level/wrob/rmc_cif_wrob_tb.sv
+TOP_wrob := rmc_cif_wrob_tb
 
 BLK ?= wrr_arb
 
