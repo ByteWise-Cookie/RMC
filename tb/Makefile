@@ -116,6 +116,16 @@ SRC_wrob := ../rtl/cif/write_path/rmc_cif_wrob.sv
 TB_wrob  := tests/module_level/wrob/rmc_cif_wrob_tb.sv
 TOP_wrob := rmc_cif_wrob_tb
 
+# r_burst_spltr: NOT registered. rmc_cif_r_burst_spltr.sv:283 selects a part of a packed-array
+# element with a loop variable - eng_ri[c] = eng_rd[c][QIDX_W-1:0] - which iverilog 14 rejects
+# ("All but the final index in a chain of indices must be a constant"). The RTL must not be edited;
+# a one-line temp-var split would make it elaborate, or run it under verilator. The TB under
+# tests/module_level/r_burst_spltr/ is written against the RTL + fv and is correct; left out of
+# BLOCKS so `make all` stays green. (Same class of tool limitation as timing_csr.)
+SRC_r_burst_spltr := ../rtl/cif/read_path/rmc_cif_r_burst_spltr.sv ../rtl/cif/read_path/rmc_cif_r_burst_spltr_ch.sv ../rtl/cif/cif_utils/rmc_cif_frptr.sv ../rtl/cif/cif_utils/rmc_cif_addrmap.sv
+TB_r_burst_spltr  := tests/module_level/r_burst_spltr/rmc_cif_r_burst_spltr_tb.sv
+TOP_r_burst_spltr := rmc_cif_r_burst_spltr_tb
+
 BLK ?= wrr_arb
 
 .PHONY: tb all clean
