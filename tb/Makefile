@@ -32,7 +32,15 @@ SRC_regfile := ../rtl/utils/rmc_regfile.sv
 TB_regfile  := tests/module_level/regfile/rmc_regfile_tb.sv
 TOP_regfile := rmc_regfile_tb
 
-BLOCKS := wrr_arb fifo async_fifo sram regfile
+SRC_pick2 := ../rtl/mc/mc_utils/rmc_mc_pick2.sv
+TB_pick2  := tests/module_level/pick2/rmc_mc_pick2_tb.sv
+TOP_pick2 := rmc_mc_pick2_tb
+
+SRC_wlre := ../rtl/mc/rmc_mc_wlre.sv
+TB_wlre  := tests/module_level/wlre/rmc_mc_wlre_tb.sv
+TOP_wlre := rmc_mc_wlre_tb
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre
 
 BLK ?= wrr_arb
 
