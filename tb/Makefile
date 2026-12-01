@@ -140,6 +140,15 @@ SRC_r_resp := ../rtl/cif/read_path/rmc_cif_r_resp.sv
 TB_r_resp  := tests/module_level/r_resp/rmc_cif_r_resp_tb.sv
 TOP_r_resp := rmc_cif_r_resp_tb
 
+# rmc_cif: NOT registered. Integration SMOKE test (one write burst + one read burst, B/R back).
+# rmc_cif instantiates the read path (r_burst_spltr + r_resp), so it hits the same iverilog 14
+# packed-array variable-index part-select limitation and cannot elaborate under iverilog. The RTL
+# must not be edited; run under verilator. The TB under tests/module_level/rmc_cif/ passes 22/22
+# under verilator against the unmodified rtl; left out of BLOCKS so `make all` stays green.
+SRC_rmc_cif := ../rtl/cif/rmc_cif.sv ../rtl/cif/cif_utils/rmc_cif_addrmap.sv ../rtl/cif/cif_utils/rmc_cif_reqvalidator.sv ../rtl/cif/cif_utils/rmc_cif_frptr.sv ../rtl/cif/read_path/rmc_cif_r_burst_spltr.sv ../rtl/cif/read_path/rmc_cif_r_burst_spltr_ch.sv ../rtl/cif/read_path/rmc_cif_rrob.sv ../rtl/cif/read_path/rmc_cif_r_resp.sv ../rtl/cif/write_path/rmc_cif_aw_reqbuf.sv ../rtl/cif/write_path/rmc_cif_w_data_fifo.sv ../rtl/cif/write_path/rmc_cif_w_burst_spltr.sv ../rtl/cif/write_path/rmc_cif_w_accum.sv ../rtl/cif/write_path/rmc_cif_w_pkt_gen.sv ../rtl/cif/write_path/rmc_cif_wrob.sv ../rtl/cif/write_path/rmc_cif_w_resp.sv
+TB_rmc_cif  := tests/module_level/rmc_cif/rmc_cif_tb.sv
+TOP_rmc_cif := rmc_cif_tb
+
 BLK ?= wrr_arb
 
 .PHONY: tb all clean
