@@ -69,7 +69,11 @@ SRC_bank := ../rtl/mc/rmc_bank.sv ../rtl/utils/rmc_fifo.sv
 TB_bank  := tests/module_level/bank/rmc_bank_tb.sv
 TOP_bank := rmc_bank_tb
 
-BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank
+SRC_packet_tcam := ../rtl/mc/rmc_mc_packet_tcam.sv ../rtl/mc/rmc_mc_wlre.sv
+TB_packet_tcam  := tests/module_level/packet_tcam/rmc_mc_packet_tcam_tb.sv
+TOP_packet_tcam := rmc_mc_packet_tcam_tb
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank packet_tcam
 
 BLK ?= wrr_arb
 
