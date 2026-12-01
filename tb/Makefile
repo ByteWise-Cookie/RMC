@@ -52,7 +52,20 @@ SRC_rank_sb := ../rtl/mc/rmc_mc_rank_sb.sv
 TB_rank_sb  := tests/module_level/rank_sb/rmc_mc_rank_sb_tb.sv
 TOP_rank_sb := rmc_mc_rank_sb_tb
 
-BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb
+SRC_dfi_ca := ../rtl/mc/rmc_mc_dfi_ca.sv
+TB_dfi_ca  := tests/module_level/dfi_ca/rmc_mc_dfi_ca_tb.sv
+TOP_dfi_ca := rmc_mc_dfi_ca_tb
+
+SRC_maint := ../rtl/mc/rmc_mc_maint.sv
+TB_maint  := tests/module_level/maint/rmc_mc_maint_tb.sv
+TOP_maint := rmc_mc_maint_tb
+
+# timing_csr: NOT registered. rmc_mc_timing_pkg's RMC_TIMING_DFLT uses a named struct
+# assignment pattern ('{t_rcd:.., ..}) that iverilog 12 does not parse (positional works,
+# but the RTL must not be edited). The TB under tests/module_level/timing_csr/ is correct and
+# runs once the tool supports named patterns (or under verilator). Left out so `make all` is green.
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint
 
 BLK ?= wrr_arb
 
