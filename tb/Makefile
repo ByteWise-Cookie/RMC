@@ -85,8 +85,28 @@ SRC_frptr := ../rtl/cif/cif_utils/rmc_cif_frptr.sv
 TB_frptr  := tests/module_level/frptr/rmc_cif_frptr_tb.sv
 TOP_frptr := rmc_cif_frptr_tb
 
+SRC_aw_reqbuf := ../rtl/cif/write_path/rmc_cif_aw_reqbuf.sv
+TB_aw_reqbuf  := tests/module_level/aw_reqbuf/rmc_cif_aw_reqbuf_tb.sv
+TOP_aw_reqbuf := rmc_cif_aw_reqbuf_tb
+
+SRC_w_data_fifo := ../rtl/cif/write_path/rmc_cif_w_data_fifo.sv
+TB_w_data_fifo  := tests/module_level/w_data_fifo/rmc_cif_w_data_fifo_tb.sv
+TOP_w_data_fifo := rmc_cif_w_data_fifo_tb
+
 BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank packet_tcam \
-          addrmap reqvalidator frptr
+          addrmap reqvalidator frptr aw_reqbuf w_data_fifo w_accum w_pkt_gen w_resp
+
+SRC_w_accum := ../rtl/cif/write_path/rmc_cif_w_accum.sv
+TB_w_accum  := tests/module_level/w_accum/rmc_cif_w_accum_tb.sv
+TOP_w_accum := rmc_cif_w_accum_tb
+
+SRC_w_pkt_gen := ../rtl/cif/write_path/rmc_cif_w_pkt_gen.sv
+TB_w_pkt_gen  := tests/module_level/w_pkt_gen/rmc_cif_w_pkt_gen_tb.sv
+TOP_w_pkt_gen := rmc_cif_w_pkt_gen_tb
+
+SRC_w_resp := ../rtl/cif/write_path/rmc_cif_w_resp.sv
+TB_w_resp  := tests/module_level/w_resp/rmc_cif_w_resp_tb.sv
+TOP_w_resp := rmc_cif_w_resp_tb
 
 BLK ?= wrr_arb
 
