@@ -51,6 +51,7 @@ module rmc_mc_top #(
   parameter int ROB_IDX_W = 5,               // CIF rob_index tag width
   parameter int SLOT_W    = 6,               // WD/RD-SRAM slot width
   parameter int QUANTUM   = 8,               // WLRE back-to-back issues before a forced yield
+  parameter rmc_timing_t T_INIT = RMC_TIMING_DFLT, // scoreboard timing at reset (sim: scaled set)
 
   // derived
   localparam int ADDR_W = DADDR_W,
@@ -103,7 +104,7 @@ module rmc_mc_top #(
   // placeholder defaults; the PHY/firmware post-training update port is stubbed off for now.
   localparam int RFC_W = 12;
   rmc_timing_t [N_RANKS-1:0] tmg;
-  rmc_mc_timing_csr #( .NR(N_RANKS) ) u_timing_csr (
+  rmc_mc_timing_csr #( .NR(N_RANKS), .T_INIT(T_INIT) ) u_timing_csr (
     // inputs
     .clk(mclk), .rst_n(mreset),
     .upd_valid(1'b0), .upd_rank('0), .upd_sel('0), .upd_data('0),

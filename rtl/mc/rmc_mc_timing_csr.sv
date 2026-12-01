@@ -13,8 +13,9 @@ import rmc_cfg_pkg::*;
 import rmc_mc_timing_pkg::*;
 
 module rmc_mc_timing_csr #(
-  parameter int NR     = N_RANKS,
-  parameter int DATA_W = 20                 // widest shadow field (t_xpr); update data bus width
+  parameter int NR            = N_RANKS,
+  parameter int DATA_W        = 20,         // widest shadow field (t_xpr); update data bus width
+  parameter rmc_timing_t T_INIT = RMC_TIMING_DFLT  // reset-load value (sim can inject scaled timing)
 )(
   input  logic                 clk,
   input  logic                 rst_n,
@@ -33,7 +34,7 @@ module rmc_mc_timing_csr #(
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      for (int r = 0; r < NR; r++) shadow[r] <= RMC_TIMING_DFLT;
+      for (int r = 0; r < NR; r++) shadow[r] <= T_INIT;
     end
     // TODO (post-training update spec): decode upd_sel into the addressed field of shadow[upd_rank]
     // on upd_valid. No write path yet; the shadow holds the reset defaults.
