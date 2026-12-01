@@ -20,7 +20,19 @@ SRC_fifo := ../rtl/utils/rmc_fifo.sv
 TB_fifo  := tests/module_level/fifo/rmc_fifo_tb.sv
 TOP_fifo := rmc_fifo_tb
 
-BLOCKS := wrr_arb fifo
+SRC_async_fifo := ../rtl/utils/rmc_async_fifo.sv
+TB_async_fifo  := tests/module_level/async_fifo/rmc_async_fifo_tb.sv
+TOP_async_fifo := rmc_async_fifo_tb
+
+SRC_sram := ../rtl/utils/rmc_sram.sv
+TB_sram  := tests/module_level/sram/rmc_sram_tb.sv
+TOP_sram := rmc_sram_tb
+
+SRC_regfile := ../rtl/utils/rmc_regfile.sv
+TB_regfile  := tests/module_level/regfile/rmc_regfile_tb.sv
+TOP_regfile := rmc_regfile_tb
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile
 
 BLK ?= wrr_arb
 
