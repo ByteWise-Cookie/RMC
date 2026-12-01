@@ -16,7 +16,11 @@ SRC_wrr_arb := ../rtl/mc/mc_utils/rmc_mc_wrr_arb.sv
 TB_wrr_arb  := tests/module_level/wrr_arb/rmc_mc_wrr_arb_tb.sv
 TOP_wrr_arb := rmc_mc_wrr_arb_tb
 
-BLOCKS := wrr_arb
+SRC_fifo := ../rtl/utils/rmc_fifo.sv
+TB_fifo  := tests/module_level/fifo/rmc_fifo_tb.sv
+TOP_fifo := rmc_fifo_tb
+
+BLOCKS := wrr_arb fifo
 
 BLK ?= wrr_arb
 
