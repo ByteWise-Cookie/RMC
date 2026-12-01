@@ -40,7 +40,19 @@ SRC_wlre := ../rtl/mc/rmc_mc_wlre.sv
 TB_wlre  := tests/module_level/wlre/rmc_mc_wlre_tb.sv
 TOP_wlre := rmc_mc_wlre_tb
 
-BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre
+SRC_bank_sb := ../rtl/mc/rmc_mc_bank_sb.sv
+TB_bank_sb  := tests/module_level/bank_sb/rmc_mc_bank_sb_tb.sv
+TOP_bank_sb := rmc_mc_bank_sb_tb
+
+SRC_bg_sb := ../rtl/mc/rmc_mc_bg_sb.sv
+TB_bg_sb  := tests/module_level/bg_sb/rmc_mc_bg_sb_tb.sv
+TOP_bg_sb := rmc_mc_bg_sb_tb
+
+SRC_rank_sb := ../rtl/mc/rmc_mc_rank_sb.sv
+TB_rank_sb  := tests/module_level/rank_sb/rmc_mc_rank_sb_tb.sv
+TOP_rank_sb := rmc_mc_rank_sb_tb
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb
 
 BLK ?= wrr_arb
 
