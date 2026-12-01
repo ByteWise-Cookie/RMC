@@ -131,6 +131,15 @@ SRC_rrob := ../rtl/cif/read_path/rmc_cif_rrob.sv
 TB_rrob  := tests/module_level/rrob/rmc_cif_rrob_tb.sv
 TOP_rrob := rmc_cif_rrob_tb
 
+# r_resp: NOT registered. rmc_cif_r_resp.sv:241 part-selects an AXI_DW word out of
+# rdb_dout[a_ch] with the variable channel index a_ch - the same packed-array variable-index
+# plus part-select iverilog 14 rejects (as in r_burst_spltr:283). The RTL must not be edited;
+# run under verilator. The TB under tests/module_level/r_resp/ is written against the RTL + fv
+# and is correct (296/296 under verilator, unmodified rtl); left out of BLOCKS so `make all` stays green.
+SRC_r_resp := ../rtl/cif/read_path/rmc_cif_r_resp.sv
+TB_r_resp  := tests/module_level/r_resp/rmc_cif_r_resp_tb.sv
+TOP_r_resp := rmc_cif_r_resp_tb
+
 BLK ?= wrr_arb
 
 .PHONY: tb all clean
