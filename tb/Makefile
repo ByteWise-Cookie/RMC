@@ -65,7 +65,11 @@ TOP_maint := rmc_mc_maint_tb
 # but the RTL must not be edited). The TB under tests/module_level/timing_csr/ is correct and
 # runs once the tool supports named patterns (or under verilator). Left out so `make all` is green.
 
-BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint
+SRC_bank := ../rtl/mc/rmc_bank.sv ../rtl/utils/rmc_fifo.sv
+TB_bank  := tests/module_level/bank/rmc_bank_tb.sv
+TOP_bank := rmc_bank_tb
+
+BLOCKS := wrr_arb fifo async_fifo sram regfile pick2 wlre bank_sb bg_sb rank_sb dfi_ca maint bank
 
 BLK ?= wrr_arb
 
