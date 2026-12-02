@@ -48,16 +48,16 @@ module rmc_bank_tb;
   rmc_bank #(.Q_DEPTH(QD), .IDX_W(IDX_W), .SPTR_W(SPTR_W), .MAX_WEIGHT(MAXW)) dut (
     // inputs
     .clk(clk), .rst_n(rst_n),
-    .admit_valid(admit_valid), .admit_idx(admit_idx), .admit_row(admit_row),
-    .admit_col(admit_col), .admit_op(admit_op), .admit_sptr(admit_sptr),
-    .can_act(can_act), .can_cas(can_cas), .can_pre(can_pre),
-    .maint_pending(maint_pending), .maint_done(maint_done),
-    .grant_act(grant_act), .grant_cas(grant_cas), .grant_pre(grant_pre), .grant_maint(grant_maint),
+    .tcam_bank_valid(admit_valid), .tcam_bank_idx(admit_idx), .tcam_bank_row(admit_row),
+    .tcam_bank_col(admit_col), .tcam_bank_op(admit_op), .tcam_bank_sptr(admit_sptr),
+    .sb_bank_can_act(can_act), .sb_bank_can_cas(can_cas), .sb_bank_can_pre(can_pre),
+    .maint_bank_pending(maint_pending), .maint_bank_done(maint_done),
+    .arb_bank_grant_act(grant_act), .arb_bank_grant_cas(grant_cas), .arb_bank_grant_pre(grant_pre), .arb_bank_grant_maint(grant_maint),
     // outputs
-    .admit_ready(admit_ready), .admit_rdy_any(admit_rdy_any),
-    .act_rdy(act_rdy), .cas_rdy(cas_rdy), .pre_rdy(pre_rdy),
-    .out_row(out_row), .out_idx(out_idx), .out_col(out_col), .out_op(out_op), .out_sptr(out_sptr),
-    .idle(idle)
+    .bank_tcam_ready(admit_ready), .bank_tcam_rdy_any(admit_rdy_any),
+    .bank_arb_act_rdy(act_rdy), .bank_arb_cas_rdy(cas_rdy), .bank_arb_pre_rdy(pre_rdy),
+    .bank_arb_row(out_row), .bank_arb_idx(out_idx), .bank_arb_col(out_col), .bank_arb_op(out_op), .bank_arb_sptr(out_sptr),
+    .bank_maint_idle(idle)
   );
 
   // TB arb: refresh first, then pre, act, cas (at most one grant per cycle)

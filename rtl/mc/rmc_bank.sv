@@ -3,8 +3,8 @@
 // address map: a request's packets arrive as a ROW-STREAK on a bank, so same-row
 // packets are contiguous. Two comparators classify the admit stream:
 //
-//   CMP1: admit_row == open_row (and state==OPEN)  -> HIT  -> cas_fifo
-//   CMP2: admit_row == last_miss_row               -> toggle: same row keeps the
+//   CMP1: tcam_bank_row == open_row (and state==OPEN)  -> HIT  -> cas_fifo
+//   CMP2: tcam_bank_row == last_miss_row               -> toggle: same row keeps the
 //         toggle, a new row flips it. MISS -> row_miss_fifo tagged with the toggle.
 //
 // The 1-bit toggle delimits row-groups in row_miss_fifo (valid because runs are
@@ -16,8 +16,8 @@
 // MAX_WEIGHT and another row (or a refresh) is waiting, the row-hit drain stops and
 // the page is closed, so a long row-hit train cannot starve a queued miss.
 //
-// FSM: IDLE -ACT-> ACTING -(can_cas=tRCD)-> OPEN -(CAS drain)-> PRE -> PREING
-//      -(can_act=tRP)-> IDLE ; MAINTING for refresh/RFM. Scoreboard can_* gate issue and
+// FSM: IDLE -ACT-> ACTING -(sb_bank_can_cas=tRCD)-> OPEN -(CAS drain)-> PRE -> PREING
+//      -(sb_bank_can_act=tRP)-> IDLE ; MAINTING for refresh/RFM. Scoreboard can_* gate issue and
 // clock the transient states; the arb grants the actual command.
 //
 // First cut. Open: program-order between the two fifos, packets admitted during
@@ -34,51 +34,51 @@ module rmc_bank #(
   input  logic              clk,
   input  logic              rst_n,
   // admit one packet into this bank (from the decoder, after the lookahead)
-  input  logic              admit_valid,
-  output logic              admit_ready,
-  output logic              admit_rdy_any,  // room for one more regardless of hit/miss (scheduler can_drain)
-  input  logic [IDX_W-1:0]  admit_idx,      // CIF rob_index, returned with the CAS
-  input  logic [ROW_W-1:0]  admit_row,
-  input  logic [COL_W-1:0]  admit_col,
-  input  logic              admit_op,       // 0 = read, 1 = write
-  input  logic [SPTR_W-1:0] admit_sptr,
+  input  logic              tcam_bank_valid,
+  output logic              bank_tcam_ready,
+  output logic              bank_tcam_rdy_any,  // room for one more regardless of hit/miss (scheduler can_drain)
+  input  logic [IDX_W-1:0]  tcam_bank_idx,      // CIF rob_index, returned with the CAS
+  input  logic [ROW_W-1:0]  tcam_bank_row,
+  input  logic [COL_W-1:0]  tcam_bank_col,
+  input  logic              tcam_bank_op,       // 0 = read, 1 = write
+  input  logic [SPTR_W-1:0] tcam_bank_sptr,
 
   // timing legality from the scoreboard (per this bank)
-  input  logic              can_act,
-  input  logic              can_cas,
-  input  logic              can_pre,
+  input  logic              sb_bank_can_act,
+  input  logic              sb_bank_can_cas,
+  input  logic              sb_bank_can_pre,
 
   // maintenance (covers both refresh and RFM/rowhammer): close the page, recover, resume
-  input  logic              maint_pending,
-  input  logic              maint_done,
+  input  logic              maint_bank_pending,
+  input  logic              maint_bank_done,
 
   // command readiness to the arb tree
-  output logic              act_rdy,
-  output logic              cas_rdy,
-  output logic              pre_rdy,
+  output logic              bank_arb_act_rdy,
+  output logic              bank_arb_cas_rdy,
+  output logic              bank_arb_pre_rdy,
 
   // grants back (one-hot; the granted command advances the FSM / pops a fifo)
-  input  logic              grant_act,
-  input  logic              grant_cas,
-  input  logic              grant_pre,
-  input  logic              grant_maint,
+  input  logic              arb_bank_grant_act,
+  input  logic              arb_bank_grant_cas,
+  input  logic              arb_bank_grant_pre,
+  input  logic              arb_bank_grant_maint,
 
   // issued-command payload (packer picks by command)
-  output logic [ROW_W-1:0]  out_row,        // ACT
-  output logic [IDX_W-1:0]  out_idx,        // CAS
-  output logic [COL_W-1:0]  out_col,        // CAS
-  output logic              out_op,         // CAS
-  output logic [SPTR_W-1:0] out_sptr,       // CAS
+  output logic [ROW_W-1:0]  bank_arb_row,        // ACT
+  output logic [IDX_W-1:0]  bank_arb_idx,        // CAS
+  output logic [COL_W-1:0]  bank_arb_col,        // CAS
+  output logic              bank_arb_op,         // CAS
+  output logic [SPTR_W-1:0] bank_arb_sptr,       // CAS
 
   // idle (precharged) - the rank refresh engine waits for every bank to be idle before refreshing
-  output logic              idle
+  output logic              bank_maint_idle
 );
 
   // FSM state
   typedef enum logic [2:0] { IDLE, ACTING, OPEN, PREING, MAINTING } bank_state_e;
   bank_state_e state;
 
-  assign idle = (state == IDLE);
+  assign bank_maint_idle = (state == IDLE);
 
   logic [ROW_W-1:0] open_row;      // currently open DRAM row (valid in OPEN)
   logic             cur_toggle;    // toggle of the group whose row is open
@@ -106,14 +106,14 @@ module rmc_bank #(
 
   // admit classify: CMP1 = hit to the currently open row
   logic hit, adm_fire, adm_miss, new_row, push_tgl;
-  assign hit      = (state == OPEN) & (admit_row == open_row);           // CMP1
-  assign admit_ready = hit ? ~cas_full : ~rm_full;
+  assign hit      = (state == OPEN) & (tcam_bank_row == open_row);           // CMP1
+  assign bank_tcam_ready = hit ? ~cas_full : ~rm_full;
   // row-independent readiness for the scheduler: room whether the next packet hits or misses. Not
-  // a function of admit_row, so it does not form a loop with the issue pick that drives admit_row.
-  assign admit_rdy_any = ~cas_full & ~rm_full;
-  assign adm_fire = admit_valid & admit_ready;
+  // a function of tcam_bank_row, so it does not form a loop with the issue pick that drives tcam_bank_row.
+  assign bank_tcam_rdy_any = ~cas_full & ~rm_full;
+  assign adm_fire = tcam_bank_valid & bank_tcam_ready;
   assign adm_miss = adm_fire & ~hit;
-  assign new_row  = adm_miss & (admit_row != last_miss_row);             // CMP2
+  assign new_row  = adm_miss & (tcam_bank_row != last_miss_row);             // CMP2
   assign push_tgl = new_row ? ~toggle : toggle;
 
   assign cas_wr = adm_fire & hit;
@@ -125,7 +125,7 @@ module rmc_bank #(
   localparam int CW = (MAX_WEIGHT > 1) ? $clog2(MAX_WEIGHT+1) : 1;
   logic [CW-1:0] cas_weight;
   wire weight_cap = (cas_weight == CW'(MAX_WEIGHT));
-  wire cap_stall  = weight_cap & (~rm_empty | maint_pending); // cap reached and something else waits
+  wire cap_stall  = weight_cap & (~rm_empty | maint_bank_pending); // cap reached and something else waits
 
   // CAS source: the just-opened group (row_miss head whose toggle matches), then the queued hits
   logic miss_grp_valid, cas_src_miss, cas_src_hit;
@@ -138,27 +138,27 @@ module rmc_bank #(
   // current group done, and either the hits ran out or the streak cap tripped, and another row
   // (or a refresh) is waiting -> close the page
   assign need_switch = (state == OPEN) & ~miss_grp_valid &
-                       (~rm_empty | maint_pending) & (cas_empty | weight_cap);
-  assign act_rdy = (state == IDLE) & ~rm_empty & can_act;
-  assign cas_rdy = (state == OPEN) & can_cas & (cas_src_miss | cas_src_hit);
-  assign pre_rdy = need_switch & can_pre;
+                       (~rm_empty | maint_bank_pending) & (cas_empty | weight_cap);
+  assign bank_arb_act_rdy = (state == IDLE) & ~rm_empty & sb_bank_can_act;
+  assign bank_arb_cas_rdy = (state == OPEN) & sb_bank_can_cas & (cas_src_miss | cas_src_hit);
+  assign bank_arb_pre_rdy = need_switch & sb_bank_can_pre;
 
   // pop a fifo on the matching CAS grant
-  assign cas_rd = grant_cas & cas_src_hit;
-  assign rm_rd  = grant_cas & cas_src_miss;
+  assign cas_rd = arb_bank_grant_cas & cas_src_hit;
+  assign rm_rd  = arb_bank_grant_cas & cas_src_miss;
 
   // issued-command payload
-  assign out_row  = rm_row;                                   // ACT opens group's row
-  assign out_idx  = cas_src_miss ? rm_idx  : cas_idx;
-  assign out_col  = cas_src_miss ? rm_col  : cas_col;
-  assign out_op   = cas_src_miss ? rm_op   : cas_op;
-  assign out_sptr = cas_src_miss ? rm_sptr : cas_sptr;
+  assign bank_arb_row  = rm_row;                                   // ACT opens group's row
+  assign bank_arb_idx  = cas_src_miss ? rm_idx  : cas_idx;
+  assign bank_arb_col  = cas_src_miss ? rm_col  : cas_col;
+  assign bank_arb_op   = cas_src_miss ? rm_op   : cas_op;
+  assign bank_arb_sptr = cas_src_miss ? rm_sptr : cas_sptr;
 
   // the two queues
   rmc_fifo #(.WIDTH(CAS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_cas_fifo (
     // inputs
     .clk(clk), .rst_n(rst_n),
-    .wr_en(cas_wr), .wr_data({admit_idx, admit_col, admit_op, admit_sptr}),
+    .wr_en(cas_wr), .wr_data({tcam_bank_idx, tcam_bank_col, tcam_bank_op, tcam_bank_sptr}),
     .rd_en(cas_rd),
 
     // outputs
@@ -170,7 +170,7 @@ module rmc_bank #(
   rmc_fifo #(.WIDTH(MISS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_row_miss_fifo (
     // inputs
     .clk(clk), .rst_n(rst_n),
-    .wr_en(rm_wr), .wr_data({admit_idx, admit_row, admit_col, admit_op, admit_sptr, push_tgl}),
+    .wr_en(rm_wr), .wr_data({tcam_bank_idx, tcam_bank_row, tcam_bank_col, tcam_bank_op, tcam_bank_sptr, push_tgl}),
     .rd_en(rm_rd),
 
     // outputs
@@ -186,15 +186,15 @@ module rmc_bank #(
       last_miss_row <= '0;
     end else if (adm_miss) begin
       toggle        <= push_tgl;
-      last_miss_row <= admit_row;
+      last_miss_row <= tcam_bank_row;
     end
   end
 
   // row-hit streak counter: ++ per granted row-hit CAS (saturating), reset when the page closes
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)                              cas_weight <= '0;
-    else if (grant_pre)                      cas_weight <= '0;             // page closed
-    else if (grant_cas & cas_src_hit & ~weight_cap) cas_weight <= cas_weight + CW'(1);
+    else if (arb_bank_grant_pre)                      cas_weight <= '0;             // page closed
+    else if (arb_bank_grant_cas & cas_src_hit & ~weight_cap) cas_weight <= cas_weight + CW'(1);
   end
 
   // FSM transitions
@@ -206,17 +206,17 @@ module rmc_bank #(
     end else begin
       unique case (state)
         IDLE: begin
-          if (maint_pending & grant_maint) state <= MAINTING;
-          else if (grant_act) begin
+          if (maint_bank_pending & arb_bank_grant_maint) state <= MAINTING;
+          else if (arb_bank_grant_act) begin
             state      <= ACTING;
             open_row   <= rm_row;       // open the head group's row
             cur_toggle <= rm_tgl;       // lock the group being served
           end
         end
-        ACTING:  if (can_cas)  state <= OPEN;    // tRCD elapsed
-        OPEN:    if (grant_pre) state <= PREING; // row miss / switch
-        PREING:  if (can_act)  state <= IDLE;    // tRP elapsed
-        MAINTING: if (maint_done) state <= IDLE;  // tRFC / RFM recovery elapsed
+        ACTING:  if (sb_bank_can_cas)  state <= OPEN;    // tRCD elapsed
+        OPEN:    if (arb_bank_grant_pre) state <= PREING; // row miss / switch
+        PREING:  if (sb_bank_can_act)  state <= IDLE;    // tRP elapsed
+        MAINTING: if (maint_bank_done) state <= IDLE;  // tRFC / RFM recovery elapsed
         default:               state <= IDLE;
       endcase
     end

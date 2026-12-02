@@ -233,36 +233,36 @@ module rmc_mc_top #(
           // inputs
           .clk          (mclk),
           .rst_n        (mreset),
-          .admit_valid  (bank_valid[g][b]),
-          .admit_idx    (out_packet[g][PKT_W-1 -: ROB_IDX_W]), // CIF rob_index
-          .admit_row    (out_packet[g][ROW_W+COL_W-1 : COL_W]),
-          .admit_col    (out_packet[g][COL_W-1 : 0]),
-          .admit_op     (~out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
-          .admit_sptr   (out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
+          .tcam_bank_valid (bank_valid[g][b]),
+          .tcam_bank_idx   (out_packet[g][PKT_W-1 -: ROB_IDX_W]), // CIF rob_index
+          .tcam_bank_row   (out_packet[g][ROW_W+COL_W-1 : COL_W]),
+          .tcam_bank_col   (out_packet[g][COL_W-1 : 0]),
+          .tcam_bank_op    (~out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
+          .tcam_bank_sptr  (out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
           // fold the three timing levels: per-bank (bank_sb) & bank-group & rank. A CAS also needs
           // the direction-matched turnaround (read -> can_rd_rank/tWTR, write -> can_wr_rank/tRTW).
           // A pending refresh blocks new ACTs so the banks can drain to idle.
-          .can_act      (sb_can_act & can_act_bg[b / N_BANK_PER_BG] & can_act_rank & ~maint_pending),
-          .can_cas      (sb_can_cas & can_cas_bg[b / N_BANK_PER_BG] & can_cas_rank
+          .sb_bank_can_act (sb_can_act & can_act_bg[b / N_BANK_PER_BG] & can_act_rank & ~maint_pending),
+          .sb_bank_can_cas (sb_can_cas & can_cas_bg[b / N_BANK_PER_BG] & can_cas_rank
                                     & (bank_out_op[b] ? can_wr_rank : can_rd_rank)),
-          .can_pre      (sb_can_pre),
-          .grant_act    (grant_act[b]),
-          .grant_cas    (grant_cas[b]),
-          .grant_pre    (grant_pre[b]),
-          .grant_maint  (grant_maint[b]),
-          .maint_pending(maint_pending),
-          .maint_done   (maint_done),
+          .sb_bank_can_pre (sb_can_pre),
+          .arb_bank_grant_act  (grant_act[b]),
+          .arb_bank_grant_cas  (grant_cas[b]),
+          .arb_bank_grant_pre  (grant_pre[b]),
+          .arb_bank_grant_maint(grant_maint[b]),
+          .maint_bank_pending  (maint_pending),
+          .maint_bank_done     (maint_done),
 
           // outputs
-          .admit_rdy_any(bank_ready_vector[g][b]),             // row-independent: no issue<->ready loop
-          .act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
-          .cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
-          .pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
-          .out_op  (bank_out_op[b]),
-          .out_row (bank_out_row[b]),
-          .out_col (bank_out_col[b]),
-          .idle         (bank_idle[b])
-          // TODO: out_idx/out_sptr (read/write data-path tags) -> data fabric.
+          .bank_tcam_rdy_any(bank_ready_vector[g][b]),          // row-independent: no issue<->ready loop
+          .bank_arb_act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
+          .bank_arb_cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
+          .bank_arb_pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
+          .bank_arb_op  (bank_out_op[b]),
+          .bank_arb_row (bank_out_row[b]),
+          .bank_arb_col (bank_out_col[b]),
+          .bank_maint_idle  (bank_idle[b])
+          // TODO: bank_arb_idx/bank_arb_sptr (read/write data-path tags) -> data fabric.
         );
       end
 
