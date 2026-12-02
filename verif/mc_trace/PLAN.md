@@ -22,6 +22,20 @@ from the CAS issue rate (CAS/cyc * 64 B * 3.2 GHz), command-path-derived, NOT me
 The DFI is the just-wired shared CA bus (`rmc_mc_rank_d_abr`): one command/cycle, gear-1, winner
 rank's CS asserted, address broadcast. N_RANKS is read at runtime from the port-array size.
 
+REFRESH MODELED IN C (RTL refresh is WIP, left alone): the RTL maint/refresh path deadlocks at the
+first tREFI boundary (see finding below). To benchmark anyway without touching RTL, the wrapper
+forces the DUT's `t_refi` to its 14-bit max so the RTL maint engine NEVER fires (DUT runs
+refresh-free; every other timing stays real DDR5-6400). Refresh is then accounted in the harness
+from the real numbers (tREFI=12480, tRFC1=1312 nCK): every tREFI of elapsed mclk a refresh is
+charged and a tRFC1 bus-busy penalty is added to the cycle denominator. The summary reports BOTH
+raw (refresh-free) and refresh-adjusted throughput; the adjustment factor
+(= cycles/(cycles+refr*tRFC1) ~ 0.895 = 1 - tRFC1/tREFI) is computed from the counter, not
+hardcoded. To keep the DUT refresh-free at ANY run length, each pattern is run in SEGMENTS kept
+below t_refi and reset between chunks; metrics accumulate across segments, inter-segment reset
+bubbles are not counted. This makes all patterns stall-free at 8000+ reqs. The eighth pattern,
+`normal`, is a representative profile: 2:1 read:write (per stream), 70% sequential row-hits within
+the open 4 KB page + 30% random new bank+row (miss), uniform bank/BG spread on misses.
+
 Deltas vs the v1 plan: single `mclk` (no dual-clock / async FIFO - that boundary isn't built);
 synthetic per-rank packet intake instead of an AXI request file + CIF split; no DRAM-responder
 completion loop (not needed - the scheduler retires packets as it issues their CAS); seven built-in
@@ -29,14 +43,17 @@ synthetic traffic patterns instead of a `.axi` file; no `/*verilator public*/` i
 measured signals are top-level ports). The v1 full-datapath plan below stands as the next step once
 `rmc_top` + the async-FIFO boundary land.
 
-Build:  `make -C verif/mc_trace build`   Run (all 7 patterns):  `make -C verif/mc_trace run REQS=2000`
+Build:  `make -C verif/mc_trace build`   Run (8 patterns):  `make -C verif/mc_trace run REQS=8000`
 
-Scheduler finding (see metrics_summary.txt): the MC DEADLOCKS at the first refresh boundary
-(tREFI = 12480 nCK). Any run that crosses tREFI hangs once the maintenance engine engages - the
-loaded rank(s) stop issuing and never complete a refresh. Patterns that finish entirely under
-12480 cycles pass; longer runs of ANY pattern wedge. Consistent with `rmc_mc_rank_d_abr`'s own
-"Maintenance/refresh is a flagged TODO" (the per-rank refresh is not yet folded into the cross-rank
-slot-0 arbitration). RTL left unchanged, as instructed.
+Scheduler finding (WIP refresh deadlock, worked around in C -- see metrics_summary.txt): with the
+real t_refi the MC DEADLOCKS at the first refresh boundary (tREFI = 12480 nCK) once the RTL
+maintenance engine engages -- the loaded rank(s) stop issuing and never complete a refresh. It
+reproduces across all patterns (any run crossing tREFI). Root area: `rmc_mc_maint` +
+`rmc_mc_rank_d_abr`, whose own comments flag the maint/refresh integration as TODO
+("Maintenance/refresh is a flagged TODO"; the per-rank refresh is not folded into the cross-rank
+slot-0 arbitration). RTL left unchanged, as instructed; the harness sidesteps it by running the DUT
+refresh-free (t_refi maxed) and modeling refresh in C, so all 8 patterns now run stall-free at
+8000+ reqs and the perf numbers do not depend on the unfinished RTL refresh.
 
 ---
 

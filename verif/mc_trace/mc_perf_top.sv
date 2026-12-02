@@ -1,11 +1,17 @@
 // mc_perf_top.sv
 //
 // Perf-harness wrapper around rmc_mc_top (command/scheduler path only), for the C++ driver.
-// Purely a port adapter for the C++ driver: it converts rmc_mc_top's packed per-rank port
-// arrays ([N_RANKS-1:0][W-1:0]) into UNPACKED arrays ([W-1:0] foo [N_RANKS]) so Verilator
-// exposes one addressable C++ element per rank (top->rd_pkt[r], top->dfi_address[r], ...).
-// No logic, no timing change: rmc_mc_top is instantiated with its DEFAULT T_INIT, which is
-// rmc_mc_timing_pkg::RMC_TIMING_DFLT (the real DDR5-6400 nCK set). N_RANKS stays parametric.
+// Port adapter: converts rmc_mc_top's packed per-rank port arrays ([N_RANKS-1:0][W-1:0]) into
+// UNPACKED arrays ([W-1:0] foo [N_RANKS]) so Verilator exposes one addressable C++ element per
+// rank (top->rd_pkt[r], top->dfi_address[r], ...). No logic. N_RANKS stays parametric.
+//
+// TIMING: rmc_mc_top is instantiated with RMC_TIMING_DFLT (the real DDR5-6400 nCK set) with ONE
+// override -- t_refi forced to its 14-bit max. The RTL maintenance/refresh path is WIP and
+// deadlocks at the first tREFI boundary, so the harness runs the DUT REFRESH-FREE (each
+// measurement segment is kept below t_refi so the RTL maint engine never fires) and models
+// refresh at the C++ level from the real tREFI=12480 / tRFC1=1312 numbers. Every other timing
+// stays real. Verification-only wrapper: it does not modify any RTL and does not change refresh
+// behaviour inside the DUT (refresh is simply never triggered).
 //
 // This is a NEW verification file; it does not modify any RTL.
 
@@ -34,6 +40,12 @@ module mc_perf_top
   output logic [CA_W-1:0]   dfi_address [N_RANKS]
 );
 
+  // real DDR5-6400 timing with t_refi maxed out so the WIP RTL refresh never fires (C models it)
+  function automatic rmc_timing_t refresh_off_timing();
+    refresh_off_timing        = RMC_TIMING_DFLT;
+    refresh_off_timing.t_refi = 14'h3FFF;
+  endfunction
+
   // packed views for the DUT
   logic [N_RANKS-1:0]            p_rd_valid, p_wr_valid, p_rd_ready, p_wr_ready;
   logic [N_RANKS-1:0][PKT_W-1:0] p_rd_pkt, p_wr_pkt;
@@ -53,7 +65,7 @@ module mc_perf_top
     end
   end
 
-  rmc_mc_top dut (
+  rmc_mc_top #( .T_INIT(refresh_off_timing()) ) dut (
     // inputs
     .mclk(mclk), .mreset(mreset),
     .demux_mc_rd_valid(p_rd_valid), .demux_mc_rd_pkt(p_rd_pkt),

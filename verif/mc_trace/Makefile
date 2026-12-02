@@ -4,8 +4,11 @@
 # Real DDR5-6400 timing (RMC_TIMING_DFLT) is the DUT's default T_INIT -- no override here.
 #
 #   make build                 # verilate + compile
-#   make run [REQS=2000]        # build if needed, run all 7 traffic patterns
+#   make run [REQS=8000]        # build if needed, run all 8 traffic patterns (incl. 'normal')
 #   make clean
+#
+# The DUT runs refresh-free (wrapper maxes t_refi so the WIP RTL maint engine never fires);
+# refresh is modeled in C. Runs are segmented below t_refi so any length is stall-free.
 #
 # Run from the repo root:  make -C verif/mc_trace run REQS=2000
 # Verilator is expected on PATH from ~/.local/opt/oss-cad-suite/bin.
@@ -13,7 +16,7 @@
 RTL        := ../../rtl
 VERILATOR  ?= verilator
 TOP        := mc_perf_top
-REQS       ?= 2000
+REQS       ?= 8000
 OBJ        := obj_dir
 
 # package / util / mc source list = exactly what the scheduler TB builds with, + this wrapper
