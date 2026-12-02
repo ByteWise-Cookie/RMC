@@ -47,17 +47,17 @@ module rmc_cif_rrob_tb;
   rmc_cif_rrob #(.ROB_DEPTH(ROB_DEPTH), .MAX_PKTS(MAX_PKTS), .AXI_IDW(AXI_IDW), .N_SLOTS(N_SLOTS)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .cmpl_valid(cmpl_valid), .cmpl_rob_index(cmpl_rob_index), .cmpl_err(cmpl_err),
-    .AW_REQUEST(AW_REQUEST), .ADMIT_NPKTS(ADMIT_NPKTS), .ADMIT_NPKTS_CH(ADMIT_NPKTS_CH),
-    .ADMIT_ADDR_LO(ADMIT_ADDR_LO), .ADMIT_LEN(ADMIT_LEN), .ADMIT_SIZE(ADMIT_SIZE),
-    .ADMIT_BASE_CH(ADMIT_BASE_CH), .A_ID_VALID(A_ID_VALID),
-    .SEG_LAST(SEG_LAST), .SEG_ROB_IDX(SEG_ROB_IDX), .SEG_HEAD_PTR(SEG_HEAD_PTR),
-    .RESP_READY(RESP_READY),
+    .mc_rrob_cmpl_valid(cmpl_valid), .mc_rrob_cmpl_rob_index(cmpl_rob_index), .mc_rrob_cmpl_err(cmpl_err),
+    .rspl_rrob_admit_req(AW_REQUEST), .rspl_rrob_admit_npkts(ADMIT_NPKTS), .rspl_rrob_admit_npkts_ch(ADMIT_NPKTS_CH),
+    .rspl_rrob_admit_addr_lo(ADMIT_ADDR_LO), .rspl_rrob_admit_len(ADMIT_LEN), .rspl_rrob_admit_size(ADMIT_SIZE),
+    .rspl_rrob_admit_base_ch(ADMIT_BASE_CH), .rspl_rrob_admit_valid(A_ID_VALID),
+    .rspl_rrob_seg_last(SEG_LAST), .rspl_rrob_seg_rob_idx(SEG_ROB_IDX), .rspl_rrob_seg_head_ptr(SEG_HEAD_PTR),
+    .rrsp_rrob_ready(RESP_READY),
     // outputs
-    .A_ID_READY(A_ID_READY), .ROB_IDX(ROB_IDX),
-    .RESP_VALID(RESP_VALID), .RESP_ID(RESP_ID), .RESP_RESP(RESP_RESP),
-    .RESP_HEAD_PTR(RESP_HEAD_PTR), .RESP_NPKTS_CH(RESP_NPKTS_CH), .RESP_BASE_CH(RESP_BASE_CH),
-    .RESP_ADDR_LO(RESP_ADDR_LO), .RESP_LEN(RESP_LEN), .RESP_SIZE(RESP_SIZE)
+    .rrob_rspl_admit_ready(A_ID_READY), .rrob_rspl_rob_idx(ROB_IDX),
+    .rrob_rrsp_valid(RESP_VALID), .rrob_rrsp_id(RESP_ID), .rrob_rrsp_resp(RESP_RESP),
+    .rrob_rrsp_head_ptr(RESP_HEAD_PTR), .rrob_rspl_npkts_ch(RESP_NPKTS_CH), .rrob_rrsp_base_ch(RESP_BASE_CH),
+    .rrob_rrsp_addr_lo(RESP_ADDR_LO), .rrob_rrsp_len(RESP_LEN), .rrob_rrsp_size(RESP_SIZE)
   );
 
   // admit a request; returns the slot it took

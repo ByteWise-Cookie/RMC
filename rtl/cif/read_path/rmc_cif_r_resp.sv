@@ -47,7 +47,7 @@
 // FREEING RD-SRAM SLOTS
 // A request's slots stay occupied for the whole burst (longest for a narrow read,
 // which can be hundreds of beats). They are reclaimed when the final beat is accepted
-// -- the same resp_ready pulse that pops the ROB. The RD-SRAM allocator (which issued
+// -- the same rrsp_rrob_ready pulse that pops the ROB. The RD-SRAM allocator (which issued
 // head_ptr and already knows each channel's line count) reclaims that request's run
 // on this pulse, so r_resp does not need to report per-channel counts. Until then the
 // allocator's free slots stay low, which is the natural back-pressure a long narrow
@@ -56,8 +56,8 @@
 // PIPELINE
 // Three stages, one beat per cycle, around an ASYNCHRONOUS (combinational-read) RD-SRAM:
 //   G (addr-gen) : counters -> ch, chunk, slot (combinational from the walk state).
-//   A (sram)     : register rdb_addr/rdb_re, so the SRAM sees a stable address and gets
-//                  its own cycle; the async array returns rdb_dout combinationally.
+//   A (sram)     : register rrsp_sram_addr/rrsp_sram_re, so the SRAM sees a stable address and gets
+//                  its own cycle; the async array returns sram_rrsp_dout combinationally.
 //   D (data/out) : capture the sliced AXI_DW word in a register and drive R from it.
 // Registering both the address (A) and the sliced data (D) keeps the per-cycle logic
 // bounded (addr-gen | array+slice | output) and gives a clean registered R output with no
@@ -68,7 +68,7 @@
 //
 // Assumptions:
 //   - INCR only, inside one 4 KB page (both guaranteed upstream). WRAP/FIXED TODO.
-//   - RD-SRAM read is ASYNCHRONOUS: rdb_dout is combinational in the address driven the
+//   - RD-SRAM read is ASYNCHRONOUS: sram_rrsp_dout is combinational in the address driven the
 //     previous cycle (A registers the address, D registers the data).
 
 import rmc_cfg_pkg::*;
@@ -99,25 +99,25 @@ module rmc_cif_r_resp #(
   input  logic                               aresetn,
 
   // live address map + active-channel count (static after boot) for the channel recovery
-  input  logic [DEC_W_L-1:0][SEL_W_L-1:0]    addr_map,
-  input  logic [NCH_LOG_W-1:0]               cfg_n_ch_log2,
+  input  logic [DEC_W_L-1:0][SEL_W_L-1:0]    csr_rrsp_addr_map,
+  input  logic [NCH_LOG_W-1:0]               csr_rrsp_n_ch_log2,
 
-  // retired request from the ROB. Held stable while resp_ready is low; popped on the
-  // final accepted beat (resp_ready pulse), which is also the RD-SRAM free trigger.
-  input  logic                               resp_valid,
-  output logic                               resp_ready,
-  input  logic [AXI_IDW-1:0]                 resp_id,
-  input  logic [1:0]                         resp_resp,      // 00 OKAY / 10 SLVERR
-  input  logic [N_CH_L-1:0][SLOT_W-1:0]      resp_head_ptr,  // per-channel RD-SRAM run base
-  input  logic [CH_W_L-1:0]                  resp_base_ch,   // channel of line 0
-  input  logic [PAGE_LSB_L-1:0]              resp_addr_lo,   // ar_addr[PAGE_LSB-1:0]
-  input  logic [7:0]                         resp_len,       // ar_len (beats - 1)
-  input  logic [2:0]                         resp_size,      // ar_size (log2 bytes/beat)
+  // retired request from the ROB. Held stable while rrsp_rrob_ready is low; popped on the
+  // final accepted beat (rrsp_rrob_ready pulse), which is also the RD-SRAM free trigger.
+  input  logic                               rrob_rrsp_valid,
+  output logic                               rrsp_rrob_ready,
+  input  logic [AXI_IDW-1:0]                 rrob_rrsp_id,
+  input  logic [1:0]                         rrob_rrsp_resp,      // 00 OKAY / 10 SLVERR
+  input  logic [N_CH_L-1:0][SLOT_W-1:0]      rrob_rrsp_head_ptr,  // per-channel RD-SRAM run base
+  input  logic [CH_W_L-1:0]                  rrob_rrsp_base_ch,   // channel of line 0
+  input  logic [PAGE_LSB_L-1:0]              rrob_rrsp_addr_lo,   // ar_addr[PAGE_LSB-1:0]
+  input  logic [7:0]                         rrob_rrsp_len,       // ar_len (beats - 1)
+  input  logic [2:0]                         rrob_rrsp_size,      // ar_size (log2 bytes/beat)
 
   // RD-SRAM client-side read port, one per channel (MC writes; CIF drains)
-  output logic [N_CH_L-1:0]                  rdb_re, // SRAM read enable
-  output logic [N_CH_L-1:0][SLOT_W-1:0]      rdb_addr, // SRAM read addr
-  input  logic [N_CH_L-1:0][SRAM_W-1:0]      rdb_dout, // SRAM read data 64Bytes
+  output logic [N_CH_L-1:0]                  rrsp_sram_re, // SRAM read enable
+  output logic [N_CH_L-1:0][SLOT_W-1:0]      rrsp_sram_addr, // SRAM read addr
+  input  logic [N_CH_L-1:0][SRAM_W-1:0]      sram_rrsp_dout, // SRAM read data 64Bytes
 
   // AXI R channel
   output logic [AXI_IDW-1:0]                 rid,
@@ -167,14 +167,14 @@ module rmc_cif_r_resp #(
   logic [OFF_W_L-1:0]            off_q;        // byte offset within the current line
   logic [N_CH_L-1:0][SLOT_W-1:0] cnt_q;        // per-channel lines left behind so far
 
-  // A stage: the read is in flight in the (async) RD-SRAM. rdb_addr/rdb_re are registered
+  // A stage: the read is in flight in the (async) RD-SRAM. rrsp_sram_addr/rrsp_sram_re are registered
   // here, so the SRAM sees a stable address and gets its own cycle; a_* carry the control
   // the D stage needs to slice the returned word.
   logic                 a_valid;
   logic [AXI_IDW-1:0]   a_rid;
   logic                 a_err;
   logic                 a_last;
-  logic [CH_W_L-1:0]    a_ch;                            // channel whose rdb_dout to slice
+  logic [CH_W_L-1:0]    a_ch;                            // channel whose sram_rrsp_dout to slice
   logic [SUBB_W-1:0]    a_chunk;                         // which AXI beat within the packet
 
   // D stage: the sliced R beat, captured in a register (clean registered R output).
@@ -194,7 +194,7 @@ module rmc_cif_r_resp #(
   logic                  is_last;     // last beat of the burst (ar_len reached)
 
   assign line_tag = {line_q, {OFF_W_L{1'b0}}};            // current line's in-page addr: line index up top, byte offset forced 0 (the channel decode only reads line bits)
-  assign ch       = walk_channel(line_tag, bch_q, addr_map, cfg_n_ch_log2); // ch = the DRAM channel this 64B line's data sits in, re-derived from the descriptor (window mux): the same channel the splitter routed the line to, so head_q[ch]/cnt_q[ch] below index the right per-channel run
+  assign ch       = walk_channel(line_tag, bch_q, csr_rrsp_addr_map, csr_rrsp_n_ch_log2); // ch = the DRAM channel this 64B line's data sits in, re-derived from the descriptor (window mux): the same channel the splitter routed the line to, so head_q[ch]/cnt_q[ch] below index the right per-channel run
   // which AXI_DW beat within the 64B packet (offset bits above one beat width). When a beat
   // is a whole packet (N_SUBB==1, i.e. AXI_DW==SRAM_W) BEAT_LSB==OFF_W and the slice would be
   // null, so chunk is a constant 0.
@@ -224,7 +224,7 @@ module rmc_cif_r_resp #(
   assign rdata  = d_data;                                // the already-sliced AXI_DW beat
 
   // pop the ROB (and free this request's RD-SRAM run) when the final beat is accepted
-  assign resp_ready = d_valid & d_last & rready;         // final beat handshakes -> release the ROB entry and its slots
+  assign rrsp_rrob_ready = d_valid & d_last & rready;         // final beat handshakes -> release the ROB entry and its slots
 
   always_ff @(posedge aclk or negedge aresetn) begin
     if (!aresetn) begin
@@ -232,13 +232,13 @@ module rmc_cif_r_resp #(
       g_last_done <= 1'b0;                               // no final beat issued yet
       a_valid     <= 1'b0;                               // A stage empty (no read in flight)
       d_valid     <= 1'b0;                               // D stage empty
-      rdb_re      <= '0;                                 // no SRAM read driven
+      rrsp_sram_re      <= '0;                                 // no SRAM read driven
     end else begin
       // D stage: capture the word the async SRAM returns for A's in-flight read
       if (d_ready) begin                                 // D is free to update (empty or accepted)
         d_valid <= a_valid;                              // hold a beat iff A had a read in flight, else bubble
         if (a_valid) begin                               // slice the addressed channel's returned packet and register it
-          d_data <= a_err ? '0 : rdb_dout[a_ch][a_chunk*AXI_DW_L +: AXI_DW_L]; // chunk-th AXI_DW word (0 on error); narrow master extracts its lane
+          d_data <= a_err ? '0 : sram_rrsp_dout[a_ch][a_chunk*AXI_DW_L +: AXI_DW_L]; // chunk-th AXI_DW word (0 on error); narrow master extracts its lane
           d_rid  <= a_rid;                               // request id
           d_err  <= a_err;                               // error flag (SLVERR)
           d_last <= a_last;                              // final-beat marker -> rlast
@@ -249,16 +249,16 @@ module rmc_cif_r_resp #(
       // the async SRAM output stays stable for D to capture.
       if (a_ready) begin                                 // A is free to update (empty or captured by D)
         a_valid <= g_fire;                               // a read goes in flight iff G issued one this cycle
-        rdb_re  <= '0;                                   // default: drive no read
+        rrsp_sram_re  <= '0;                                   // default: drive no read
         if (g_fire) begin                                // register the issued beat's address + control
           a_rid   <= rid_q;                              // request id
           a_err   <= err_q;                              // error flag
           a_last  <= is_last;                            // final beat?
-          a_ch    <= ch;                                 // channel, to select rdb_dout next cycle
+          a_ch    <= ch;                                 // channel, to select sram_rrsp_dout next cycle
           a_chunk <= chunk;                              // sub-beat, to slice next cycle
           if (~err_q) begin                              // real beat: drive the registered SRAM read
-            rdb_re[ch]   <= 1'b1;                         // read enable on this line's channel
-            rdb_addr[ch] <= slot;                         // at its slot
+            rrsp_sram_re[ch]   <= 1'b1;                         // read enable on this line's channel
+            rrsp_sram_addr[ch] <= slot;                         // at its slot
           end
         end
       end
@@ -278,23 +278,23 @@ module rmc_cif_r_resp #(
       end
 
       // request boundary
-      if (resp_ready) begin                              // final beat accepted this cycle
+      if (rrsp_rrob_ready) begin                              // final beat accepted this cycle
         run         <= 1'b0;                             // request done; ROB popped and slots freed
         g_last_done <= 1'b0;                             // clear for the next request
-      end else if (!run && resp_valid) begin             // idle and a retired request is waiting: latch it and start
+      end else if (!run && rrob_rrsp_valid) begin             // idle and a retired request is waiting: latch it and start
         // latch the oldest retired request and start walking it. off_q starts size-aligned
         // inside line L0 (the splitter aligns the start to ar_size, which is <= 64 B, so the
         // start line is addr_lo's line index directly).
         run    <= 1'b1;                                  // begin streaming
-        rid_q  <= resp_id;                               // latch the AXI id
-        err_q  <= (resp_resp != 2'b00);                  // latch error: any non-OKAY resp -> SLVERR burst
-        head_q <= resp_head_ptr;                         // per-channel RD-SRAM run bases
-        bch_q  <= resp_base_ch;                          // channel of line 0 (holds the frozen out-of-page CH bits)
-        len_q  <= resp_len;                              // ar_len (beats - 1)
-        size_q <= resp_size;                             // ar_size (log2 bytes per beat)
+        rid_q  <= rrob_rrsp_id;                               // latch the AXI id
+        err_q  <= (rrob_rrsp_resp != 2'b00);                  // latch error: any non-OKAY resp -> SLVERR burst
+        head_q <= rrob_rrsp_head_ptr;                         // per-channel RD-SRAM run bases
+        bch_q  <= rrob_rrsp_base_ch;                          // channel of line 0 (holds the frozen out-of-page CH bits)
+        len_q  <= rrob_rrsp_len;                              // ar_len (beats - 1)
+        size_q <= rrob_rrsp_size;                             // ar_size (log2 bytes per beat)
         beat_q <= '0;                                    // start at beat 0
-        line_q <= resp_addr_lo[PAGE_LSB_L-1 : OFF_W_L];  // start line index = addr_lo's line bits
-        off_q  <= resp_addr_lo[OFF_W_L-1 : 0] & ~OFF_W_L'((1 << resp_size) - 1); // start offset within the line, aligned down to ar_size
+        line_q <= rrob_rrsp_addr_lo[PAGE_LSB_L-1 : OFF_W_L];  // start line index = addr_lo's line bits
+        off_q  <= rrob_rrsp_addr_lo[OFF_W_L-1 : 0] & ~OFF_W_L'((1 << rrob_rrsp_size) - 1); // start offset within the line, aligned down to ar_size
         cnt_q  <= '0;                                     // per-channel line counters start at 0
       end
     end

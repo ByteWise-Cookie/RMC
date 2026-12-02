@@ -44,14 +44,14 @@ module rmc_cif_r_resp_tb;
   rmc_cif_r_resp #(.AXI_IDW(AXI_IDW), .N_RDB(N_RDB)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .addr_map(addr_map), .cfg_n_ch_log2(cfg_n_ch_log2),
-    .resp_valid(resp_valid), .resp_id(resp_id), .resp_resp(resp_resp),
-    .resp_head_ptr(resp_head_ptr), .resp_base_ch(resp_base_ch), .resp_addr_lo(resp_addr_lo),
-    .resp_len(resp_len), .resp_size(resp_size),
-    .rdb_dout(rdb_dout), .rready(rready),
+    .csr_rrsp_addr_map(addr_map), .csr_rrsp_n_ch_log2(cfg_n_ch_log2),
+    .rrob_rrsp_valid(resp_valid), .rrob_rrsp_id(resp_id), .rrob_rrsp_resp(resp_resp),
+    .rrob_rrsp_head_ptr(resp_head_ptr), .rrob_rrsp_base_ch(resp_base_ch), .rrob_rrsp_addr_lo(resp_addr_lo),
+    .rrob_rrsp_len(resp_len), .rrob_rrsp_size(resp_size),
+    .sram_rrsp_dout(rdb_dout), .rready(rready),
     // outputs
-    .resp_ready(resp_ready),
-    .rdb_re(rdb_re), .rdb_addr(rdb_addr),
+    .rrsp_rrob_ready(resp_ready),
+    .rrsp_sram_re(rdb_re), .rrsp_sram_addr(rdb_addr),
     .rid(rid), .rdata(rdata), .rresp(rresp), .rlast(rlast), .rvalid(rvalid)
   );
 
