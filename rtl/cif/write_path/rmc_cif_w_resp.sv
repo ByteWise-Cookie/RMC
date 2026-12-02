@@ -6,7 +6,7 @@
 // a write response carries no data, so there is nothing to read and nothing to free here.
 //
 // One-deep output register slice: decouples the AXI B timing from the ROB retire path. w_rob
-// holds RESP_VALID until RESP_READY, so retire_fire = RESP_VALID & RESP_READY lands exactly when
+// holds wrob_wrsp_valid until wrsp_wrob_ready, so retire_fire = wrob_wrsp_valid & wrsp_wrob_ready lands exactly when
 // this slice captures the beat.
 
 import rmc_cfg_pkg::*;
@@ -18,10 +18,10 @@ module rmc_cif_w_resp #(
   input  logic                 aresetn,
 
   // from w_rob retire
-  input  logic                 RESP_VALID,
-  output logic                 RESP_READY,
-  input  logic [AXI_IDW-1:0]   RESP_ID,
-  input  logic [1:0]           RESP_RESP,        // 00 OKAY / 10 SLVERR / 11 DECERR
+  input  logic                 wrob_wrsp_valid,
+  output logic                 wrsp_wrob_ready,
+  input  logic [AXI_IDW-1:0]   wrob_wrsp_id,
+  input  logic [1:0]           wrob_wrsp_resp,        // 00 OKAY / 10 SLVERR / 11 DECERR
 
   // AXI B channel (to master)
   output logic                 bvalid,
@@ -35,7 +35,7 @@ module rmc_cif_w_resp #(
   logic [1:0]           b_resp;
 
   // accept a retired response when the slice is empty or draining this cycle
-  assign RESP_READY = ~b_val | bready;
+  assign wrsp_wrob_ready = ~b_val | bready;
 
   assign bvalid = b_val;
   assign bid    = b_id;
@@ -44,10 +44,10 @@ module rmc_cif_w_resp #(
   always_ff @(posedge aclk or negedge aresetn) begin
     if (!aresetn) begin
       b_val <= 1'b0;
-    end else if (RESP_VALID & RESP_READY) begin   // capture a retired beat
+    end else if (wrob_wrsp_valid & wrsp_wrob_ready) begin   // capture a retired beat
       b_val  <= 1'b1;
-      b_id   <= RESP_ID;
-      b_resp <= RESP_RESP;
+      b_id   <= wrob_wrsp_id;
+      b_resp <= wrob_wrsp_resp;
     end else if (bready) begin                     // drained with nothing new
       b_val  <= 1'b0;
     end

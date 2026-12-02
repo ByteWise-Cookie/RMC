@@ -1,7 +1,7 @@
 // rmc_cif_wrob.sv
 // WRITE reorder buffer. The burst splitter is its only master, in two steps (mirrors the read
 // ROB so a completion never lands on an un-entered slot):
-//   ADMIT (request arrival): reserve the offered slot ROB_IDX (= alloc_ptr), write {id, resp},
+//   ADMIT (request arrival): reserve the offered slot wrob_wspl_rob_idx (= alloc_ptr), write {id, resp},
 //     clear its completion state, advance alloc_ptr. The entry is now LIVE - completions for
 //     it can arrive (and count) while the splitter is still walking the request.
 //   SEAL  (last packet, or at once on a front error): write the per-channel target npkts_ch and
@@ -9,8 +9,8 @@
 //
 // PER-CHANNEL completions. Each DRAM channel has its own completion FIFO, so two channels can
 // complete the same entry the same cycle; outflow is per channel and an entry retires when
-// every channel reaches run_cnt[c] AND it has been sealed. run_cnt doubles as RESP_NPKTS_CH,
-// the per-channel run freed to the frptr at retire. A back-end error (cmpl_err[c]) sticks
+// every channel reaches run_cnt[c] AND it has been sealed. run_cnt doubles as wrob_frp_npkts_ch,
+// the per-channel run freed to the frptr at retire. A back-end error (mc_wrob_cmpl_err[c]) sticks
 // ent_derr -> SLVERR; else the stored front BRESP. A front error seals with npkts_ch all 0,
 // so it retires at once with its BRESP and no DRAM write.
 //
@@ -32,29 +32,29 @@ module rmc_cif_wrob #(
   input  logic                   aresetn,
 
   // completion in, ONE per channel (each channel's compl async FIFO). Pulse, never back-pressures.
-  input  logic [N_CH-1:0]              cmpl_valid,
-  input  logic [N_CH-1:0][ROB_IDX_W-1:0] cmpl_rob_index,
-  input  logic [N_CH-1:0]              cmpl_err,
+  input  logic [N_CH-1:0]              mc_wrob_cmpl_valid,
+  input  logic [N_CH-1:0][ROB_IDX_W-1:0] mc_wrob_cmpl_rob_index,
+  input  logic [N_CH-1:0]              mc_wrob_cmpl_err,
 
   // slot offer + ADMIT (from the burst splitter, the only writer)
-  output logic [ROB_IDX_W-1:0]   ROB_IDX,           // offered slot (= alloc_ptr)
-  output logic                   rob_free,          // a slot is free (ROB not full)
-  input  logic                   admit_valid,       // splitter captured a request onto ROB_IDX
-  input  logic [AXI_IDW-1:0]     admit_id,
-  input  logic [1:0]             admit_resp,        // front BRESP: 00 ok / 10 SLVERR / 11 DECERR
+  output logic [ROB_IDX_W-1:0]   wrob_wspl_rob_idx,           // offered slot (= alloc_ptr)
+  output logic                   wrob_wspl_free,          // a slot is free (ROB not full)
+  input  logic                   wspl_wrob_admit_valid,       // splitter captured a request onto wrob_wspl_rob_idx
+  input  logic [AXI_IDW-1:0]     wspl_wrob_admit_id,
+  input  logic [1:0]             wspl_wrob_admit_resp,        // front BRESP: 00 ok / 10 SLVERR / 11 DECERR
 
   // SEAL (at the last packet / at once on a front error): per-channel target + split done
-  input  logic                   SEG_LAST,
-  input  logic [ROB_IDX_W-1:0]   SEG_ROB_IDX,
-  input  logic [N_CH-1:0][CNT_W-1:0]  SEG_NPKTS_CH,
+  input  logic                   wspl_wrob_seg_last,
+  input  logic [ROB_IDX_W-1:0]   wspl_wrob_seg_rob_idx,
+  input  logic [N_CH-1:0][CNT_W-1:0]  wspl_wrob_seg_npkts_ch,
 
   // retire / B response
-  output logic                   RESP_VALID,
-  input  logic                   RESP_READY,
-  output logic [AXI_IDW-1:0]     RESP_ID,
-  output logic [1:0]             RESP_RESP,
+  output logic                   wrob_wrsp_valid,
+  input  logic                   wrsp_wrob_ready,
+  output logic [AXI_IDW-1:0]     wrob_wrsp_id,
+  output logic [1:0]             wrob_wrsp_resp,
   // per-channel run length to free at retire, handed to the frptr
-  output logic [N_CH-1:0][CNT_W-1:0]  RESP_NPKTS_CH
+  output logic [N_CH-1:0][CNT_W-1:0]  wrob_frp_npkts_ch
 );
 
   localparam int OCC_W = $clog2(ROB_DEPTH + 1);     // 0..ROB_DEPTH
@@ -74,9 +74,9 @@ module rmc_cif_wrob #(
   logic [N_CH-1:0][CNT_W-1:0] run_cnt       [ROB_DEPTH];   // per-channel target + frptr free count
   logic [N_CH-1:0][CNT_W-1:0] outflow_cnt   [ROB_DEPTH];   // completions seen, per channel
 
-  wire admit_fire = admit_valid & rob_free;         // reserve the offered slot this cycle
-  assign ROB_IDX  = alloc_ptr;
-  assign rob_free = ~rob_full;
+  wire admit_fire = wspl_wrob_admit_valid & wrob_wspl_free;         // reserve the offered slot this cycle
+  assign wrob_wspl_rob_idx  = alloc_ptr;
+  assign wrob_wspl_free = ~rob_full;
 
   // retire: sealed and every channel's completions have reached its per-channel target
   logic all_ch_done;
@@ -86,11 +86,11 @@ module rmc_cif_wrob #(
       if (outflow_cnt[retire_ptr][c] != run_cnt[retire_ptr][c]) all_ch_done = 1'b0;
   end
 
-  assign RESP_VALID     = ~rob_empty & inflow_complt[retire_ptr] & all_ch_done;
-  assign RESP_ID        = ent_id[retire_ptr];
-  assign RESP_RESP      = ent_derr[retire_ptr] ? 2'b10 : ent_resp[retire_ptr];
-  assign RESP_NPKTS_CH  = run_cnt[retire_ptr];
-  wire   retire_fire    = RESP_VALID & RESP_READY;
+  assign wrob_wrsp_valid     = ~rob_empty & inflow_complt[retire_ptr] & all_ch_done;
+  assign wrob_wrsp_id        = ent_id[retire_ptr];
+  assign wrob_wrsp_resp      = ent_derr[retire_ptr] ? 2'b10 : ent_resp[retire_ptr];
+  assign wrob_frp_npkts_ch  = run_cnt[retire_ptr];
+  wire   retire_fire    = wrob_wrsp_valid & wrsp_wrob_ready;
 
   always_ff @(posedge aclk or negedge aresetn) begin
     if (!aresetn) begin
@@ -101,8 +101,8 @@ module rmc_cif_wrob #(
       // ADMIT: reserve + enter the slot, clear its completion state, advance. The entry is
       // live now, so completions that beat the split land on a real, cleared counter.
       if (admit_fire) begin
-        ent_id[alloc_ptr]        <= admit_id;
-        ent_resp[alloc_ptr]      <= admit_resp;
+        ent_id[alloc_ptr]        <= wspl_wrob_admit_id;
+        ent_resp[alloc_ptr]      <= wspl_wrob_admit_resp;
         ent_derr[alloc_ptr]      <= 1'b0;
         inflow_complt[alloc_ptr] <= 1'b0;
         outflow_cnt[alloc_ptr]   <= '0;
@@ -110,16 +110,16 @@ module rmc_cif_wrob #(
       end
 
       // SEAL: the named slot's split is done; write its per-channel target.
-      if (SEG_LAST) begin
-        run_cnt[SEG_ROB_IDX]       <= SEG_NPKTS_CH;
-        inflow_complt[SEG_ROB_IDX] <= 1'b1;
+      if (wspl_wrob_seg_last) begin
+        run_cnt[wspl_wrob_seg_rob_idx]       <= wspl_wrob_seg_npkts_ch;
+        inflow_complt[wspl_wrob_seg_rob_idx] <= 1'b1;
       end
 
       // completion, per channel: bump this channel's outflow on the named entry; err sticks.
       for (int c = 0; c < N_CH; c++)
-        if (cmpl_valid[c]) begin
-          outflow_cnt[cmpl_rob_index[c]][c] <= outflow_cnt[cmpl_rob_index[c]][c] + CNT_W'(1);
-          if (cmpl_err[c]) ent_derr[cmpl_rob_index[c]] <= 1'b1;
+        if (mc_wrob_cmpl_valid[c]) begin
+          outflow_cnt[mc_wrob_cmpl_rob_index[c]][c] <= outflow_cnt[mc_wrob_cmpl_rob_index[c]][c] + CNT_W'(1);
+          if (mc_wrob_cmpl_err[c]) ent_derr[mc_wrob_cmpl_rob_index[c]] <= 1'b1;
         end
 
       if (retire_fire)

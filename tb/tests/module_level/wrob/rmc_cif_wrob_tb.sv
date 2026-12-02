@@ -38,13 +38,13 @@ module rmc_cif_wrob_tb;
   rmc_cif_wrob #(.ROB_DEPTH(ROB_DEPTH), .MAX_PKTS(MAX_PKTS), .AXI_IDW(AXI_IDW)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .cmpl_valid(cmpl_valid), .cmpl_rob_index(cmpl_rob_index), .cmpl_err(cmpl_err),
-    .admit_valid(admit_valid), .admit_id(admit_id), .admit_resp(admit_resp),
-    .SEG_LAST(SEG_LAST), .SEG_ROB_IDX(SEG_ROB_IDX), .SEG_NPKTS_CH(SEG_NPKTS_CH),
-    .RESP_READY(RESP_READY),
+    .mc_wrob_cmpl_valid(cmpl_valid), .mc_wrob_cmpl_rob_index(cmpl_rob_index), .mc_wrob_cmpl_err(cmpl_err),
+    .wspl_wrob_admit_valid(admit_valid), .wspl_wrob_admit_id(admit_id), .wspl_wrob_admit_resp(admit_resp),
+    .wspl_wrob_seg_last(SEG_LAST), .wspl_wrob_seg_rob_idx(SEG_ROB_IDX), .wspl_wrob_seg_npkts_ch(SEG_NPKTS_CH),
+    .wrsp_wrob_ready(RESP_READY),
     // outputs
-    .ROB_IDX(ROB_IDX), .rob_free(rob_free),
-    .RESP_VALID(RESP_VALID), .RESP_ID(RESP_ID), .RESP_RESP(RESP_RESP), .RESP_NPKTS_CH(RESP_NPKTS_CH)
+    .wrob_wspl_rob_idx(ROB_IDX), .wrob_wspl_free(rob_free),
+    .wrob_wrsp_valid(RESP_VALID), .wrob_wrsp_id(RESP_ID), .wrob_wrsp_resp(RESP_RESP), .wrob_frp_npkts_ch(RESP_NPKTS_CH)
   );
 
   // reserve the currently-offered slot with {id, resp}; returns the slot taken

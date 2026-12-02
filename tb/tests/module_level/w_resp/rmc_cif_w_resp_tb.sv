@@ -21,9 +21,9 @@ module rmc_cif_w_resp_tb;
 
   rmc_cif_w_resp #(.AXI_IDW(IDW)) dut (
     // inputs
-    .aclk(clk), .aresetn(rst_n), .RESP_VALID(RESP_VALID), .RESP_ID(RESP_ID), .RESP_RESP(RESP_RESP), .bready(bready),
+    .aclk(clk), .aresetn(rst_n), .wrob_wrsp_valid(RESP_VALID), .wrob_wrsp_id(RESP_ID), .wrob_wrsp_resp(RESP_RESP), .bready(bready),
     // outputs
-    .RESP_READY(RESP_READY), .bvalid(bvalid), .bid(bid), .bresp(bresp)
+    .wrsp_wrob_ready(RESP_READY), .bvalid(bvalid), .bid(bid), .bresp(bresp)
   );
 
   initial begin
