@@ -39,9 +39,9 @@ module rmc_mc_packet_tcam_tb;
   rmc_mc_wlre #(.QUANTUM(QUANTUM)) u_wlre (
     // inputs
     .mclk(mclk), .mreset(mreset),
-    .rd_has_ready(r_has_ready), .wr_has_ready(w_has_ready), .rd_issued(r_valid), .wr_issued(w_valid),
+    .rtcam_wlre_has_ready(r_has_ready), .wtcam_wlre_has_ready(w_has_ready), .rtcam_wlre_issued(r_valid), .wtcam_wlre_issued(w_valid),
     // outputs
-    .mode(mode)
+    .wlre_tcam_mode(mode)
   );
 
   rmc_mc_packet_tcam #(.DIR_IS_READ(1'b1), .DEPTH(DEPTH), .ROB_IDX_W(ROB_IDX_W), .SLOT_W(SLOT_W)) u_read (
