@@ -62,21 +62,21 @@ module rmc_cif_tb;
     .wdata(wdata), .wstrb(wstrb), .wlast(wlast), .wvalid(wvalid), .bready(bready),
     .arid(arid), .araddr(araddr), .arlen(arlen), .arsize(arsize), .arburst(arburst), .arvalid(arvalid),
     .rready(rready),
-    .async_mc_rd_req_ready(async_mc_rd_req_ready), .async_mc_wr_req_ready(async_mc_wr_req_ready),
-    .async_mc_rd_cmpl_valid(async_mc_rd_cmpl_valid), .async_mc_rd_cmpl_rob_index(async_mc_rd_cmpl_rob_index),
-    .async_mc_rd_cmpl_err(async_mc_rd_cmpl_err),
-    .async_mc_wr_cmpl_valid(async_mc_wr_cmpl_valid), .async_mc_wr_cmpl_rob_index(async_mc_wr_cmpl_rob_index),
-    .async_mc_wr_cmpl_err(async_mc_wr_cmpl_err),
-    .rdb_dout(rdb_dout),
+    .mc_cif_rd_req_ready(async_mc_rd_req_ready), .mc_cif_wr_req_ready(async_mc_wr_req_ready),
+    .mc_cif_rd_cmpl_valid(async_mc_rd_cmpl_valid), .mc_cif_rd_cmpl_rob_index(async_mc_rd_cmpl_rob_index),
+    .mc_cif_rd_cmpl_err(async_mc_rd_cmpl_err),
+    .mc_cif_wr_cmpl_valid(async_mc_wr_cmpl_valid), .mc_cif_wr_cmpl_rob_index(async_mc_wr_cmpl_rob_index),
+    .mc_cif_wr_cmpl_err(async_mc_wr_cmpl_err),
+    .sram_cif_rdb_dout(rdb_dout),
     // outputs
     .awready(awready), .wready(wready), .bid(bid), .bresp(bresp), .bvalid(bvalid),
     .arready(arready), .rid(rid), .rdata(rdata), .rresp(rresp), .rlast(rlast), .rvalid(rvalid),
-    .async_mc_rd_req_valid(async_mc_rd_req_valid), .async_mc_rd_req_rob_index(async_mc_rd_req_rob_index),
-    .async_mc_rd_req_daddr(async_mc_rd_req_daddr), .async_mc_rd_req_slot(async_mc_rd_req_slot),
-    .async_mc_wr_req_valid(async_mc_wr_req_valid), .async_mc_wr_req_rob_index(async_mc_wr_req_rob_index),
-    .async_mc_wr_req_daddr(async_mc_wr_req_daddr), .async_mc_wr_req_slot(async_mc_wr_req_slot),
-    .wdb_we(wdb_we), .wdb_addr(wdb_addr), .wdb_din(wdb_din), .wdb_dstrb(wdb_dstrb),
-    .rdb_re(rdb_re), .rdb_addr(rdb_addr)
+    .cif_mc_rd_req_valid(async_mc_rd_req_valid), .cif_mc_rd_req_rob_index(async_mc_rd_req_rob_index),
+    .cif_mc_rd_req_daddr(async_mc_rd_req_daddr), .cif_mc_rd_req_slot(async_mc_rd_req_slot),
+    .cif_mc_wr_req_valid(async_mc_wr_req_valid), .cif_mc_wr_req_rob_index(async_mc_wr_req_rob_index),
+    .cif_mc_wr_req_daddr(async_mc_wr_req_daddr), .cif_mc_wr_req_slot(async_mc_wr_req_slot),
+    .cif_wdb_we(wdb_we), .cif_wdb_addr(wdb_addr), .cif_wdb_din(wdb_din), .cif_wdb_dstrb(wdb_dstrb),
+    .cif_rdb_re(rdb_re), .cif_rdb_addr(rdb_addr)
   );
 
   // behavioural async RD-SRAM, pre-filled with PATTERN on every slot

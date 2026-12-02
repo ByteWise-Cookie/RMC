@@ -71,41 +71,38 @@ module rmc_cif #(
   input  logic                   rready,
 
   // READ request stream to MC, per channel (into each channel's read req async FIFO)
-  output logic [N_CH-1:0]                  async_mc_rd_req_valid,
-  input  logic [N_CH-1:0]                  async_mc_rd_req_ready,
-  output logic [N_CH-1:0][ROB_IDX_W-1:0]   async_mc_rd_req_rob_index,
-  output logic [N_CH-1:0][DADDR_W-1:0]     async_mc_rd_req_daddr,
-  output logic [N_CH-1:0][RD_SLOT_W-1:0]   async_mc_rd_req_slot,     // RD-SRAM slot MC writes into
+  output logic [N_CH-1:0]                  cif_mc_rd_req_valid,
+  input  logic [N_CH-1:0]                  mc_cif_rd_req_ready,
+  output logic [N_CH-1:0][ROB_IDX_W-1:0]   cif_mc_rd_req_rob_index,
+  output logic [N_CH-1:0][DADDR_W-1:0]     cif_mc_rd_req_daddr,
+  output logic [N_CH-1:0][RD_SLOT_W-1:0]   cif_mc_rd_req_slot,     // RD-SRAM slot MC writes into
 
   // WRITE request stream to MC, per channel (into each channel's write req async FIFO)
-  output logic [N_CH-1:0]                  async_mc_wr_req_valid,
-  input  logic [N_CH-1:0]                  async_mc_wr_req_ready,
-  output logic [N_CH-1:0][ROB_IDX_W-1:0]   async_mc_wr_req_rob_index,
-  output logic [N_CH-1:0][DADDR_W-1:0]     async_mc_wr_req_daddr,
-  output logic [N_CH-1:0][WD_SLOT_W-1:0]   async_mc_wr_req_slot,     // WD-SRAM slot MC reads from
+  output logic [N_CH-1:0]                  cif_mc_wr_req_valid,
+  input  logic [N_CH-1:0]                  mc_cif_wr_req_ready,
+  output logic [N_CH-1:0][ROB_IDX_W-1:0]   cif_mc_wr_req_rob_index,
+  output logic [N_CH-1:0][DADDR_W-1:0]     cif_mc_wr_req_daddr,
+  output logic [N_CH-1:0][WD_SLOT_W-1:0]   cif_mc_wr_req_slot,     // WD-SRAM slot MC reads from
 
   // completions from MC, per channel per direction. Pulse {rob_index, err}; never back-pressure.
-  input  logic [N_CH-1:0]                  async_mc_rd_cmpl_valid,// cif <- mc
-  input  logic [N_CH-1:0][ROB_IDX_W-1:0]   async_mc_rd_cmpl_rob_index,
-  input  logic [N_CH-1:0]                  async_mc_rd_cmpl_err,
-  input  logic [N_CH-1:0]                  async_mc_wr_cmpl_valid,
-  input  logic [N_CH-1:0][ROB_IDX_W-1:0]   async_mc_wr_cmpl_rob_index,
-  input  logic [N_CH-1:0]                  async_mc_wr_cmpl_err,
+  input  logic [N_CH-1:0]                  mc_cif_rd_cmpl_valid,
+  input  logic [N_CH-1:0][ROB_IDX_W-1:0]   mc_cif_rd_cmpl_rob_index,
+  input  logic [N_CH-1:0]                  mc_cif_rd_cmpl_err,
+  input  logic [N_CH-1:0]                  mc_cif_wr_cmpl_valid,
+  input  logic [N_CH-1:0][ROB_IDX_W-1:0]   mc_cif_wr_cmpl_rob_index,
+  input  logic [N_CH-1:0]                  mc_cif_wr_cmpl_err,
 
   // WD_SRAM client-side write port, one per channel (CIF writes; MC reads). data + byte mask.
-  output logic [N_CH-1:0]                  wdb_we, // chnage namings
-  output logic [N_CH-1:0][WD_SLOT_W-1:0]   wdb_addr,
-  output logic [N_CH-1:0][SRAM_W-1:0]      wdb_din,
-  output logic [N_CH-1:0][STRB_W-1:0]      wdb_dstrb,
+  output logic [N_CH-1:0]                  cif_wdb_we,
+  output logic [N_CH-1:0][WD_SLOT_W-1:0]   cif_wdb_addr,
+  output logic [N_CH-1:0][SRAM_W-1:0]      cif_wdb_din,
+  output logic [N_CH-1:0][STRB_W-1:0]      cif_wdb_dstrb,
 
   // RD_SRAM client-side read port, one per channel (MC writes; CIF drains to R).
-  output logic [N_CH-1:0]                  rdb_re,
-  output logic [N_CH-1:0][RD_SLOT_W-1:0]   rdb_addr,
-  input  logic [N_CH-1:0][SRAM_W-1:0]      rdb_dout
+  output logic [N_CH-1:0]                  cif_rdb_re,
+  output logic [N_CH-1:0][RD_SLOT_W-1:0]   cif_rdb_addr,
+  input  logic [N_CH-1:0][SRAM_W-1:0]      sram_cif_rdb_dout
 );
-// rd_req( idx,phy_rd_adr,ptr) cif -> fifo sram[ptr] <== rd_data
-// cif
-// s to d naming for vars
 
   // address map (CSR-programmable; constant default for now)
   logic [DADDR_W-1:0]  aw_daddr, ar_daddr;
@@ -195,7 +192,7 @@ module rmc_cif #(
     .val_rspl_validated (ar_ok),
     .rrob_rspl_admit_ready (ar_rrob_rdy),
     .rrob_rspl_rob_idx  (ar_rob_idx),
-    .mc_rspl_req_ready  (async_mc_rd_req_ready),
+    .mc_rspl_req_ready  (mc_cif_rd_req_ready),
     .rrsp_rspl_free_valid ({N_CH{rd_retire}}),        // RD-SRAM free: release each channel's run at retire
     .rrob_rspl_free_burst (rsp_npkts_ch),
 
@@ -211,10 +208,10 @@ module rmc_cif #(
     .rspl_rrob_admit_base_ch  (ar_admit_base_ch),
     .rspl_rrob_admit_ch_mask  (ar_admit_ch_mask),
     .rspl_rrob_admit_npkts_ch (ar_admit_npkts_ch),
-    .rspl_mc_req_valid  (async_mc_rd_req_valid),       // packets out, one stream per channel
-    .rspl_mc_req_rob_idx(async_mc_rd_req_rob_index),
-    .rspl_mc_req_daddr  (async_mc_rd_req_daddr),
-    .rspl_mc_req_slot   (async_mc_rd_req_slot),
+    .rspl_mc_req_valid  (cif_mc_rd_req_valid),       // packets out, one stream per channel
+    .rspl_mc_req_rob_idx(cif_mc_rd_req_rob_index),
+    .rspl_mc_req_daddr  (cif_mc_rd_req_daddr),
+    .rspl_mc_req_slot   (cif_mc_rd_req_slot),
     .rspl_rrob_seg_last (ar_seg_last),
     .rspl_rrob_seg_rob_idx (ar_seg_rob_idx),
     .rspl_rrob_seg_head_ptr (ar_seg_head_ptr),
@@ -228,9 +225,9 @@ module rmc_cif #(
     // inputs
     .aclk           (aclk),
     .aresetn        (aresetn),
-    .mc_rrob_cmpl_valid       (async_mc_rd_cmpl_valid),
-    .mc_rrob_cmpl_rob_index   (async_mc_rd_cmpl_rob_index),
-    .mc_rrob_cmpl_err         (async_mc_rd_cmpl_err),
+    .mc_rrob_cmpl_valid       (mc_cif_rd_cmpl_valid),
+    .mc_rrob_cmpl_rob_index   (mc_cif_rd_cmpl_rob_index),
+    .mc_rrob_cmpl_err         (mc_cif_rd_cmpl_err),
     .rspl_rrob_admit_req      ({ar_admit_id, ar_admit_validated}),
     .rspl_rrob_admit_npkts    (ar_admit_npkts),
     .rspl_rrob_admit_npkts_ch (ar_admit_npkts_ch),
@@ -273,13 +270,13 @@ module rmc_cif #(
     .rrob_rrsp_addr_lo  (rsp_addr_lo),
     .rrob_rrsp_len      (rsp_len),
     .rrob_rrsp_size     (rsp_size),
-    .sram_rrsp_dout     (rdb_dout),
+    .sram_rrsp_dout     (sram_cif_rdb_dout),
     .rready        (rready), // resp path error stand till (len + 1)
 
     // outputs
     .rrsp_rrob_ready    (rsp_ready),
-    .rrsp_sram_re       (rdb_re),
-    .rrsp_sram_addr     (rdb_addr),
+    .rrsp_sram_re       (cif_rdb_re),
+    .rrsp_sram_addr     (cif_rdb_addr),
     .rid           (rid),
     .rdata         (rdata),
     .rresp         (rresp),
@@ -287,9 +284,7 @@ module rmc_cif #(
     .rvalid        (rvalid)
   );
 
-  // ========================================================================
   // WRITE PATH
-  // ========================================================================
   // AW request buffer (sole consumer = the write splitter)
   logic                aw_buf_valid, aw_buf_pop, aw_buf_full;
   logic [AXI_IDW-1:0]  aw_buf_id;
@@ -413,21 +408,21 @@ module rmc_cif #(
     .wspl_wpkt_ld_valid (w_ld_valid), .wspl_wpkt_ld_ch (w_ld_ch), .wspl_wpkt_ld_daddr (w_ld_daddr), .wspl_wpkt_ld_rob_idx (w_ld_rob_idx),
     .wacc_wpkt_stage_valid (w_stage_valid),
     .frp_wpkt_write_in_ptr (w_write_in_ptr), .frp_wpkt_sram_ready (w_sram_ready),
-    .mc_wpkt_req_ready   (async_mc_wr_req_ready),
+    .mc_wpkt_req_ready   (mc_cif_wr_req_ready),
 
     // outputs
     .wpkt_wspl_ld_ready (w_ld_ready), .wpkt_wacc_take (w_take), .wpkt_frp_alloc (w_alloc), .wpkt_sram_wr_en (w_wr_en),
-    .wpkt_mc_req_valid     (async_mc_wr_req_valid),
-    .wpkt_mc_req_rob_index (async_mc_wr_req_rob_index[0]),   // shared payload, fanned per channel below
-    .wpkt_mc_req_daddr     (async_mc_wr_req_daddr[0]),
-    .wpkt_mc_req_slot      (async_mc_wr_req_slot[0])
+    .wpkt_mc_req_valid     (cif_mc_wr_req_valid),
+    .wpkt_mc_req_rob_index (cif_mc_wr_req_rob_index[0]),   // shared payload, fanned per channel below
+    .wpkt_mc_req_daddr     (cif_mc_wr_req_daddr[0]),
+    .wpkt_mc_req_slot      (cif_mc_wr_req_slot[0])
   );
   // pkt_gen drives one shared payload + a per-channel valid; fan the payload to every channel
   // port (the MC only looks at the channel whose valid is high).
   for (genvar c = 1; c < N_CH; c++) begin : g_wr_req_fan
-    assign async_mc_wr_req_rob_index[c] = async_mc_wr_req_rob_index[0];
-    assign async_mc_wr_req_daddr[c]     = async_mc_wr_req_daddr[0];
-    assign async_mc_wr_req_slot[c]      = async_mc_wr_req_slot[0];
+    assign cif_mc_wr_req_rob_index[c] = cif_mc_wr_req_rob_index[0];
+    assign cif_mc_wr_req_daddr[c]     = cif_mc_wr_req_daddr[0];
+    assign cif_mc_wr_req_slot[c]      = cif_mc_wr_req_slot[0];
   end
 
   // per-channel WD-SRAM slot rings (frptr); free the run at B retire
@@ -448,10 +443,10 @@ module rmc_cif #(
   // WD-SRAM write port: data+mask shared (accum), we per channel (pkt_gen), addr per channel (frptr)
   always_comb begin
     for (int c = 0; c < N_CH; c++) begin
-      wdb_we[c]    = w_wr_en[c];
-      wdb_addr[c]  = w_write_in_ptr[c];
-      wdb_din[c]   = w_write_data;
-      wdb_dstrb[c] = w_write_strobe;
+      cif_wdb_we[c]    = w_wr_en[c];
+      cif_wdb_addr[c]  = w_write_in_ptr[c];
+      cif_wdb_din[c]   = w_write_data;
+      cif_wdb_dstrb[c] = w_write_strobe;
     end
   end
 
@@ -460,9 +455,9 @@ module rmc_cif #(
     // inputs
     .aclk           (aclk),
     .aresetn        (aresetn),
-    .mc_wrob_cmpl_valid     (async_mc_wr_cmpl_valid),
-    .mc_wrob_cmpl_rob_index (async_mc_wr_cmpl_rob_index),
-    .mc_wrob_cmpl_err       (async_mc_wr_cmpl_err),
+    .mc_wrob_cmpl_valid     (mc_cif_wr_cmpl_valid),
+    .mc_wrob_cmpl_rob_index (mc_cif_wr_cmpl_rob_index),
+    .mc_wrob_cmpl_err       (mc_cif_wr_cmpl_err),
     .wspl_wrob_admit_valid  (w_admit_valid),
     .wspl_wrob_admit_id     (w_admit_id),
     .wspl_wrob_admit_resp   (w_admit_resp),
