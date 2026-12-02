@@ -1,6 +1,6 @@
 // rmc_mc_wlre.sv
 //
-// Write/read direction selector for one rank's packet TCAM pair. Owns the single mode bit the two
+// Write/read direction selector for one rank's packet TCAM pair. Owns the single wlre_tcam_mode bit the two
 // halves share (1 = read drives the command bus, 0 = write drives); only the active half may issue.
 //
 // Policy: stay on a direction while it keeps issuing (cuts read/write bus turnarounds), but hand
@@ -16,30 +16,30 @@ module rmc_mc_wlre #(
   input  logic mreset,
 
   // readiness + issue pulse from each half (read, write)
-  input  logic rd_has_ready,
-  input  logic wr_has_ready,
-  input  logic rd_issued,
-  input  logic wr_issued,
+  input  logic rtcam_wlre_has_ready,
+  input  logic wtcam_wlre_has_ready,
+  input  logic rtcam_wlre_issued,
+  input  logic wtcam_wlre_issued,
 
-  output logic mode                                 // 1 = read drives, 0 = write drives
+  output logic wlre_tcam_mode                                 // 1 = read drives, 0 = write drives
 );
 
   logic [GCNT_W-1:0] grant_cnt;
 
-  wire active_has_ready = mode ? rd_has_ready : wr_has_ready;
-  wire other_has_ready  = mode ? wr_has_ready : rd_has_ready;
-  wire active_issued    = mode ? rd_issued    : wr_issued;
+  wire active_has_ready = wlre_tcam_mode ? rtcam_wlre_has_ready : wtcam_wlre_has_ready;
+  wire other_has_ready  = wlre_tcam_mode ? wtcam_wlre_has_ready : rtcam_wlre_has_ready;
+  wire active_issued    = wlre_tcam_mode ? rtcam_wlre_issued    : wtcam_wlre_issued;
 
   always_ff @(posedge mclk or negedge mreset) begin
     if (!mreset) begin
-      mode      <= 1'b1;          // read first
+      wlre_tcam_mode      <= 1'b1;          // read first
       grant_cnt <= '0;
     end else if (!active_has_ready) begin
-      mode      <= ~mode;         // active dry: hand the bus over
+      wlre_tcam_mode      <= ~wlre_tcam_mode;         // active dry: hand the bus over
       grant_cnt <= '0;
     end else if (active_issued) begin
       if (grant_cnt == GCNT_W'(QUANTUM-1) && other_has_ready) begin
-        mode      <= ~mode;       // quantum spent and the other has work: yield
+        wlre_tcam_mode      <= ~wlre_tcam_mode;       // quantum spent and the other has work: yield
         grant_cnt <= '0;
       end else begin
         grant_cnt <= grant_cnt + GCNT_W'(1);

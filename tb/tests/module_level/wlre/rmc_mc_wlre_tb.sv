@@ -20,9 +20,9 @@ module rmc_mc_wlre_tb;
   rmc_mc_wlre #(.QUANTUM(Q8)) u8 (
     // inputs
     .mclk(clk), .mreset(rst_n),
-    .rd_has_ready(a_rdr), .wr_has_ready(a_wrr), .rd_issued(a_rdi), .wr_issued(a_wri),
+    .rtcam_wlre_has_ready(a_rdr), .wtcam_wlre_has_ready(a_wrr), .rtcam_wlre_issued(a_rdi), .wtcam_wlre_issued(a_wri),
     // outputs
-    .mode(a_mode)
+    .wlre_tcam_mode(a_mode)
   );
 
   // non-power-of-two quantum (known-buggy)
@@ -30,9 +30,9 @@ module rmc_mc_wlre_tb;
   rmc_mc_wlre #(.QUANTUM(Q5)) uq5 (
     // inputs
     .mclk(clk), .mreset(rst_n),
-    .rd_has_ready(b_rdr), .wr_has_ready(b_wrr), .rd_issued(b_rdi), .wr_issued(b_wri),
+    .rtcam_wlre_has_ready(b_rdr), .wtcam_wlre_has_ready(b_wrr), .rtcam_wlre_issued(b_rdi), .wtcam_wlre_issued(b_wri),
     // outputs
-    .mode(b_mode)
+    .wlre_tcam_mode(b_mode)
   );
 
   task automatic reset_all;
