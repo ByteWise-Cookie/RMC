@@ -45,6 +45,7 @@
 
 import rmc_cfg_pkg::*;
 import rmc_mc_timing_pkg::*;
+import rmc_cmd_pkg::*;
 
 module rmc_mc_top #(
   parameter int DEPTH     = PKTS_PER_RANK,   // scheduler entries per direction, per rank
@@ -112,6 +113,28 @@ module rmc_mc_top #(
     // outputs
     .csr_mc_timing(tmg)
   );
+
+  // ---- cross-rank command arbiter (rank_d_abr) interface ----
+  // Each rank exposes its per-class winner as a candidate; rank_d_abr arbitrates across ranks,
+  // packs the bundle (gear-driven), and grants back one-hot-across-ranks per class. The grant tells
+  // a rank its exposed winner was issued this cycle; the rank re-applies it to its own winner bank.
+  logic [N_RANKS-1:0]              rank_act_valid, rank_cas_valid, rank_cas_is_wr;
+  logic [N_RANKS-1:0]              rank_pre0_valid, rank_pre1_valid, rank_maint_req;
+  logic [N_RANKS-1:0][BANK_W-1:0]  rank_act_bank, rank_cas_bank, rank_pre0_bank, rank_pre1_bank;
+  logic [N_RANKS-1:0][ROW_W-1:0]   rank_act_row;
+  logic [N_RANKS-1:0][COL_W-1:0]   rank_cas_col;
+  logic [N_RANKS-1:0]              dabr_rank_grant_act, dabr_rank_grant_cas,
+                                   dabr_rank_grant_pre, dabr_rank_grant_maint;
+
+  // shared DFI command bundle (slot 0; slot 1 is 1:4 co-issue, not consumed at gear-1)
+  logic             dabr_phsr_vld0;
+  cmd_e             dabr_phsr_kind0;
+  logic [RANK_W-1:0] dabr_phsr_rank0;
+  logic [BANK_W-1:0] dabr_phsr_bank0;
+  logic [ROW_W-1:0]  dabr_phsr_row0;
+  logic [COL_W-1:0]  dabr_phsr_col0;
+  logic              shared_ca_busy, shared_accept, shared_cs_n;
+  logic [CA_W-1:0]   shared_ca_addr;
 
   genvar g;
   generate
@@ -275,23 +298,20 @@ module rmc_mc_top #(
       logic                               act_win, cas_win;
       logic [BG_W-1:0]                    act_bg_sel, cas_bg_sel;
       logic [BANK_W-1:0]                  act_bank, cas_bank;   // winner bank, carried beside L2 select
-      // L3 cross-class selects (driven by the CA-mux below; fed back here as the arb grant_taken so
-      // aging only advances on the path actually served - without a real consume the WRR collapses
-      // to fixed lowest-index priority).
-      logic                               sel_maint, sel_cas, sel_act, sel_pre;
-      logic                               accept, ca_busy;  // DFI issue grant / CA bus busy (2-cyc)
+      // The per-class winners are exposed as rank_* candidates to the top-level rank_d_abr; the
+      // cross-class pick, DFI encode and issue grant now happen once, across ranks, below the loop.
 
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_grp_arb
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act (
           // inputs
           .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0),
-          .grant_taken(sel_act & accept & (act_bg_sel == BG_W'(bg))),
+          .grant_taken(dabr_rank_grant_act[g] & (act_bg_sel == BG_W'(bg))),
           // outputs
           .grant_valid(act_grp_win[bg]), .grant_oh(), .grant_idx(act_grp_idx[bg]) );
         rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas (
           // inputs
           .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0),
-          .grant_taken(sel_cas & accept & (cas_bg_sel == BG_W'(bg))),
+          .grant_taken(dabr_rank_grant_cas[g] & (cas_bg_sel == BG_W'(bg))),
           // outputs
           .grant_valid(cas_grp_win[bg]), .grant_oh(), .grant_idx(cas_grp_idx[bg]) );
       end
@@ -309,12 +329,12 @@ module rmc_mc_top #(
       // can_act/can_cas up in the g_bank loop, so act_rdy/cas_rdy honour it before L1 - L2 is final.
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
         // inputs
-        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(sel_act & accept),
+        .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(dabr_rank_grant_act[g]),
         // outputs
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
       rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_l2 (
         // inputs
-        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(sel_cas & accept),
+        .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(dabr_rank_grant_cas[g]),
         // outputs
         .grant_valid(cas_win), .grant_oh(), .grant_idx(cas_bg_sel) );
 
@@ -337,66 +357,34 @@ module rmc_mc_top #(
         .g1_valid(pre1_win), .g1_oh(pre1_oh), .g1_idx(pre1_idx)
       );
 
-      // L3 cross-class CA-mux: one command per rank per cycle onto the CA bus
-      // The three class paths above each resolve a winner; only one command can be driven per cycle.
-      // Fixed priority: maintenance (REF/RFM) > CAS > ACT > PRE. CAS is further gated by the DQ data
-      // bus being free (a prior CAS's data must have drained), so a blocked CAS yields to ACT/PRE
-      // rather than stalling the bus. ACT is taken before PRE: opening rows keeps future CAS fed.
-      // PRE uses only pick-2's first winner here; pre1 is held (its bank stays pre_rdy next cycle).
-      wire              dq_free = 1'b1;              // TODO: DQ-bus occupancy tracker (rank sb)
-      // maint_req comes from the per-rank refresh engine (instanced below); it is all-bank REFab, so
-      // the grant decode drives grant_maint to every bank rather than a one-hot.
+      // Expose this rank's per-class winner as a candidate to the top-level rank_d_abr. The cross-
+      // class pick (maint > CAS > ACT > PRE), the DQ-bus gate and the DFI encode all happen once,
+      // across ranks, below the loop. pre uses pick-2's lane 0 (pre1 is held for the next bundle).
+      assign rank_act_valid[g]  = act_win;
+      assign rank_act_bank[g]   = act_bank;
+      assign rank_act_row[g]    = bank_out_row[act_bank];
+      assign rank_cas_valid[g]  = cas_win;
+      assign rank_cas_is_wr[g]  = bank_out_op[cas_bank];
+      assign rank_cas_bank[g]   = cas_bank;
+      assign rank_cas_col[g]    = bank_out_col[cas_bank];
+      assign rank_pre0_valid[g] = pre0_win;
+      assign rank_pre0_bank[g]  = pre0_idx;
+      assign rank_pre1_valid[g] = pre1_win;
+      assign rank_pre1_bank[g]  = pre1_idx;
+      assign rank_maint_req[g]  = maint_req;
 
-      wire cas_go = cas_win & dq_free;
-      assign sel_maint = maint_req;
-      assign sel_cas   = ~sel_maint & cas_go;
-      assign sel_act   = ~sel_maint & ~sel_cas & act_win;
-      assign sel_pre   = ~sel_maint & ~sel_cas & ~sel_act & pre0_win;
-
-      wire              cmd_valid = sel_maint | sel_cas | sel_act | sel_pre;
-      wire [BANK_W-1:0] cmd_bank  = sel_cas ? cas_bank    // maint is all-bank (no single bank)
-                                  : sel_act ? act_bank
-                                  :           pre0_idx;
-
-      // DFI gear-1 command/address encoder
-      // Map the picked class to a DDR5 command and hand it, with the winner bank's row/col payload,
-      // to rmc_mc_dfi_ca. ACT/RD/WR are 2-cycle on the CA bus, so the encoder raises ca_busy for the
-      // 2nd beat and only pulses accept when a command is actually taken. accept is the true issue
-      // grant: it gates the grant decode and the arb/scoreboard feedback below, so a stalled command
-      // holds (bank fifo not popped, aging not advanced) until the bus frees.
-      localparam logic [2:0] KIND_NOP=3'd0, KIND_ACT=3'd1, KIND_RD=3'd2,
-                             KIND_WR=3'd3, KIND_PRE=3'd4, KIND_REF=3'd5;
-      wire [2:0] cmd_kind = sel_maint ? KIND_REF
-                          : sel_cas   ? (bank_out_op[cmd_bank] ? KIND_WR : KIND_RD)
-                          : sel_act   ? KIND_ACT
-                          : sel_pre   ? KIND_PRE
-                          :             KIND_NOP;
-
-      rmc_mc_dfi_ca #( .CA_W(CA_W), .ROW_W(ROW_W), .COL_W(11), .BG_W(BG_W), .BA_W(BANK_PER_BG_W) ) u_dfi (
-        // inputs
-        .clk(mclk), .rst_n(mreset),
-        .arb_dfi_cmd_valid(cmd_valid), .arb_dfi_cmd_kind(cmd_kind),
-        .arb_dfi_bg(cmd_bank[BANK_W-1 : BANK_PER_BG_W]), .arb_dfi_ba(cmd_bank[BANK_PER_BG_W-1:0]),
-        .arb_dfi_row(bank_out_row[cmd_bank]), .arb_dfi_col(11'(bank_out_col[cmd_bank])),
-
-        // outputs
-        .dfi_cs_n(dfi_cs_n[g]), .dfi_address(dfi_address[g]),
-        .dfi_arb_ca_busy(ca_busy), .dfi_arb_accept(accept)
-      );
-
-      // grant decode: the taken class drives a one-hot into its target bank; the others stay 0.
-      // Gated by accept so nothing advances while the CA bus is mid 2-cycle command.
+      // Apply rank_d_abr's grant back to this rank's banks. A grant means this rank's exposed winner
+      // was issued this cycle; re-apply it to that winner bank (the same bank rank_d_abr used, since
+      // its candidate came from these winners). Maint is all-bank refresh -> grant every bank.
       always_comb begin
         grant_act   = '0;
         grant_cas   = '0;
         grant_pre   = '0;
         grant_maint = '0;
-        if (accept) begin
-          if (sel_act)   grant_act[act_bank] = 1'b1;
-          if (sel_cas)   grant_cas[cas_bank] = 1'b1;
-          if (sel_pre)   grant_pre           = pre0_oh;
-          if (sel_maint) grant_maint         = '1;     // all-bank refresh: grant every bank
-        end
+        if (dabr_rank_grant_act[g])   grant_act[act_bank] = 1'b1;
+        if (dabr_rank_grant_cas[g])   grant_cas[cas_bank] = 1'b1;
+        if (dabr_rank_grant_pre[g])   grant_pre           = pre0_oh;
+        if (dabr_rank_grant_maint[g]) grant_maint         = '1;
       end
 
       // BG + rank timing scoreboards, feeding the can_* gate above
@@ -440,7 +428,7 @@ module rmc_mc_top #(
         .clk(mclk), .rst_n(mreset), .gc(gc),
         .t_refi(tmg[g].t_refi), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
         .bank_maint_all_idle(&bank_idle),
-        .arb_maint_granted(sel_maint & accept),
+        .arb_maint_granted(dabr_rank_grant_maint[g]),
 
         // outputs
         .maint_arb_req(maint_req), .maint_bank_pending(maint_pending), .maint_bank_done(maint_done)
@@ -451,5 +439,66 @@ module rmc_mc_top #(
 
 
 
+
+  // ===== cross-rank command arbiter + shared gear-1 DFI =====
+  // One command bundle per cycle across all ranks (shared CA bus). rank_d_abr arbitrates the per-
+  // rank class candidates, folds refresh (rank-exclusive, solo) and packs the bundle; at gear-1
+  // only slot 0 issues. The winner rank's CS_n is asserted; the CA address is broadcast to all.
+  rmc_mc_rank_d_abr u_rank_abr (
+    // inputs
+    .mclk(mclk), .mreset(mreset),
+    .csr_dabr_gear_cfg(2'b00),                 // gear-1 (1:1); TODO: from PHY/CSR gear register
+    .rank_dabr_act_valid (rank_act_valid),  .rank_dabr_act_bank(rank_act_bank),   .rank_dabr_act_row(rank_act_row),
+    .rank_dabr_cas_valid (rank_cas_valid),  .rank_dabr_cas_is_wr(rank_cas_is_wr),
+    .rank_dabr_cas_bank  (rank_cas_bank),   .rank_dabr_cas_col(rank_cas_col),
+    .rank_dabr_pre0_valid(rank_pre0_valid), .rank_dabr_pre0_bank(rank_pre0_bank),
+    .rank_dabr_pre1_valid(rank_pre1_valid), .rank_dabr_pre1_bank(rank_pre1_bank),
+    .rank_dabr_maint_req (rank_maint_req),
+    .dfi_dabr_ca_busy(shared_ca_busy), .dfi_dabr_accept(shared_accept),
+
+    // outputs
+    .dabr_phsr_vld0(dabr_phsr_vld0), .dabr_phsr_len0(), .dabr_phsr_kind0(dabr_phsr_kind0),
+    .dabr_phsr_rank0(dabr_phsr_rank0), .dabr_phsr_bank0(dabr_phsr_bank0),
+    .dabr_phsr_row0(dabr_phsr_row0), .dabr_phsr_col0(dabr_phsr_col0),
+    .dabr_phsr_vld1(), .dabr_phsr_len1(), .dabr_phsr_kind1(), .dabr_phsr_rank1(),
+    .dabr_phsr_bank1(), .dabr_phsr_row1(), .dabr_phsr_col1(),
+    .dabr_rank_grant_act(dabr_rank_grant_act), .dabr_rank_grant_cas(dabr_rank_grant_cas),
+    .dabr_rank_grant_pre(dabr_rank_grant_pre), .dabr_rank_grant_maint(dabr_rank_grant_maint)
+  );
+
+  // map the packed command (cmd_e) to the DFI encoder's KIND
+  localparam logic [2:0] KIND_NOP=3'd0, KIND_ACT=3'd1, KIND_RD=3'd2,
+                         KIND_WR=3'd3, KIND_PRE=3'd4, KIND_REF=3'd5;
+  logic [2:0] shared_kind;
+  always_comb begin
+    unique case (dabr_phsr_kind0)
+      CMD_ACT:                       shared_kind = KIND_ACT;
+      CMD_RD:                        shared_kind = KIND_RD;
+      CMD_WR:                        shared_kind = KIND_WR;
+      CMD_PRE, CMD_PREAB, CMD_PRESB: shared_kind = KIND_PRE;
+      CMD_REFAB, CMD_REFSB:          shared_kind = KIND_REF;
+      default:                       shared_kind = KIND_NOP;
+    endcase
+  end
+
+  rmc_mc_dfi_ca #( .CA_W(CA_W), .ROW_W(ROW_W), .COL_W(11), .BG_W(BG_W), .BA_W(BANK_PER_BG_W) ) u_dfi (
+    // inputs
+    .clk(mclk), .rst_n(mreset),
+    .arb_dfi_cmd_valid(dabr_phsr_vld0), .arb_dfi_cmd_kind(shared_kind),
+    .arb_dfi_bg(dabr_phsr_bank0[BANK_W-1 : BANK_PER_BG_W]), .arb_dfi_ba(dabr_phsr_bank0[BANK_PER_BG_W-1:0]),
+    .arb_dfi_row(dabr_phsr_row0), .arb_dfi_col(11'(dabr_phsr_col0)),
+
+    // outputs
+    .dfi_cs_n(shared_cs_n), .dfi_address(shared_ca_addr),
+    .dfi_arb_ca_busy(shared_ca_busy), .dfi_arb_accept(shared_accept)
+  );
+
+  // shared CA bus: address broadcast to every rank, CS_n asserted only on the winner rank
+  always_comb begin
+    for (int r = 0; r < N_RANKS; r++) begin
+      dfi_address[r] = shared_ca_addr;
+      dfi_cs_n[r]    = (RANK_W'(r) == dabr_phsr_rank0) ? shared_cs_n : 1'b1;
+    end
+  end
 
 endmodule : rmc_mc_top
