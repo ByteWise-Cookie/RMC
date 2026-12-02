@@ -43,7 +43,18 @@ synthetic traffic patterns instead of a `.axi` file; no `/*verilator public*/` i
 measured signals are top-level ports). The v1 full-datapath plan below stands as the next step once
 `rmc_top` + the async-FIFO boundary land.
 
-Build:  `make -C verif/mc_trace build`   Run (8 patterns):  `make -C verif/mc_trace run REQS=8000`
+Ninth pattern `axi_normal` benchmarks NORMAL AXI traffic through our REAL best address map: it
+generates realistic AXI byte addresses (1 GiB span, 64 B-aligned, AXI INCR bursts of 1-16 lines up
+to a 4 KB page, 70% sequential / 30% random jumps, 2:1 read:write per burst) and decodes each line
+through the STAGE-24 interleave (rmc_cfg_pkg::default_addr_map / rmc_cif_addrmap, replicated bit-
+exact in C) to get {rank,bg,ba,row,col}, then drives that into the scheduler. This couples the real
+interleave with the scheduler: result is full spread across all 64 banks / 16 BGs, ~54% row-hit,
+~35% CA util, ~22 raw / ~20 refresh-adjusted GB/s. `plot_normal.py` (numpy + cairosvg, no
+matplotlib) renders four slide-ready graphs (SVG + PNG) under `plots/`: bandwidth vs ceiling, CA
+utilisation over the run, accept->first-CAS latency CDF, and per-bank command spread.
+
+Build:  `make -C verif/mc_trace build`   Run (9 patterns):  `make -C verif/mc_trace run REQS=8000`
+Deck graphs:  `make -C verif/mc_trace plots`  (runs the suite, then plot_normal.py -> plots/)
 
 Scheduler finding (WIP refresh deadlock, worked around in C -- see metrics_summary.txt): with the
 real t_refi the MC DEADLOCKS at the first refresh boundary (tREFI = 12480 nCK) once the RTL

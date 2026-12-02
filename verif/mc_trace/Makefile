@@ -50,7 +50,7 @@ VFLAGS := --cc --exe --build -j 0 --timing \
   -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
   --top-module $(TOP)
 
-.PHONY: build run clean
+.PHONY: build run plots clean
 build: $(OBJ)/V$(TOP)
 
 $(OBJ)/V$(TOP): $(SRCS) sim_main.cpp
@@ -59,6 +59,11 @@ $(OBJ)/V$(TOP): $(SRCS) sim_main.cpp
 run: build
 	@mkdir -p logs
 	./$(OBJ)/V$(TOP) +reqs=$(REQS)
+
+# deck graphs for the 'axi_normal' benchmark (normal AXI traffic through the real STAGE-24 map).
+# Needs python3 with numpy + cairosvg; writes plots/*.{svg,png}.
+plots: run
+	python3 plot_normal.py
 
 clean:
 	rm -rf $(OBJ)

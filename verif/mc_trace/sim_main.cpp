@@ -167,12 +167,71 @@ static std::vector<Req> gen_normal(int N, int nranks) {
   return v;
 }
 
+// ---- REAL STAGE-24 address map (mirrors rmc_cfg_pkg::default_addr_map / rmc_cif_addrmap decode).
+// A system BYTE address is a pure bit-permutation into {offset,ch,daddr}. Field bit positions for
+// DDR5 (LSB->MSB): offset[5:0] | ch[6] | rank[7] | bg_lo[9:8] | col_lo[11:10] | bg_hi[12] |
+// ba[14:13] | col_hi[22:15] | row[40:23].  daddr bg = {bg_hi,bg_lo}, col = {col_hi,col_lo}.
+// ch (A[6]) is the inter-channel interleave; our DUT is one MC core (one channel), so ch is
+// collapsed here (we feed the decoded {rank,bg,ba,row,col} regardless of ch).
+static constexpr int AM_CH_POS=6, AM_RANK_POS=7, AM_BGLO_POS=8, AM_COLLO_POS=10, AM_BGHI_POS=12,
+                     AM_BA_POS=13, AM_COLHI_POS=15, AM_ROW_POS=23;
+static constexpr int AM_BG_LO_W=2, AM_BG_HI_W=1, AM_COL_LO_W=2;
+
+static Req decode_axi(uint64_t A, bool is_write, int idx) {
+  int rank   = (int)((A>>AM_RANK_POS)  & ((1<<RANK_W_g)-1));
+  int bg_lo  = (int)((A>>AM_BGLO_POS)  & ((1<<AM_BG_LO_W)-1));
+  int bg_hi  = (int)((A>>AM_BGHI_POS)  & ((1<<AM_BG_HI_W)-1));
+  int ba     = (int)((A>>AM_BA_POS)    & ((1<<BANK_PER_BG_W)-1));
+  int col_lo = (int)((A>>AM_COLLO_POS) & ((1<<AM_COL_LO_W)-1));
+  int col_hi = (int)((A>>AM_COLHI_POS) & ((1<<(COL_W-AM_COL_LO_W))-1));
+  int row    = (int)((A>>AM_ROW_POS)   & ((1<<ROW_W)-1));
+  int bg  = (bg_hi<<AM_BG_LO_W) | bg_lo;
+  int col = (col_hi<<AM_COL_LO_W) | col_lo;
+  return {rank, bg, ba, row, col, is_write, idx & 63, idx & 255};
+}
+
+// "normal AXI memory traffic" through the REAL address map. ASSUMPTIONS (documented):
+//   * 1 GiB address span (2^30 B), all accesses 64 B line-aligned (AXI_DW = one 64 B line).
+//   * AXI INCR bursts, length in lines drawn from {1,2,4,8,16} with weights {.1,.15,.3,.3,.15}
+//     (mean ~6.6 lines ~420 B); bursts never cross a 4 KB page (JEDEC/AXI rule -> truncated).
+//   * 70% of bursts continue sequentially from the previous burst's end address; 30% jump to a
+//     fresh random 64 B-aligned address in the span.
+//   * read:write = 2:1, assigned PER BURST (whole burst one direction, like a real AXI master).
+//   * each 64 B line of each burst becomes one request, decoded through the STAGE-24 map above.
+static std::vector<Req> gen_axi_normal(int N, int nranks) {
+  std::vector<Req> v; v.reserve(N);
+  std::mt19937_64 rng(0xA11CE5);
+  std::uniform_real_distribution<double> U(0.0, 1.0);
+  const uint64_t SPAN = (1ull<<30), LINE = 64, PAGE = 4096;
+  const double p_jump = 0.30, p_read = 2.0/3.0;
+  const int    blens[5] = {1,2,4,8,16};
+  const double bw[5]    = {0.10,0.15,0.30,0.30,0.15};
+  uint64_t cursor = (rng()%(SPAN/LINE))*LINE;
+  bool first = true;
+  while ((int)v.size() < N) {
+    uint64_t base;
+    if (first || U(rng) < p_jump) base = (rng()%(SPAN/LINE))*LINE;
+    else                          base = cursor % SPAN;
+    first = false;
+    double r = U(rng); int bi = 0; { double acc=0; for (int k=0;k<5;k++){ acc+=bw[k]; if (r<=acc){bi=k;break;} } }
+    int blen = blens[bi];
+    uint64_t in_page = (PAGE - (base % PAGE)) / LINE;           // lines left in this 4 KB page
+    if ((uint64_t)blen > in_page) blen = (int)(in_page ? in_page : 1);
+    bool is_wr = (U(rng) >= p_read);
+    for (int i = 0; i < blen && (int)v.size() < N; i++)
+      v.push_back(decode_axi(base + (uint64_t)i*LINE, is_wr, (int)v.size()));
+    cursor = base + (uint64_t)blen*LINE;
+  }
+  return v;
+}
+
 struct Pattern { const char* name; Gen gen; };
 static const Pattern PATTERNS[] = {
   {"row_hit",    gen_row_hit},   {"row_miss",   gen_row_miss},
   {"bank_par",   gen_parallel},  {"read_only",  gen_read_only},
   {"write_only", gen_write_only},{"mixed_rw",   gen_mixed},
   {"rand",       gen_random},    {"normal",     gen_normal},
+  {"axi_normal", gen_axi_normal},
 };
 
 // ---------------------------------------------------------------------------
@@ -200,6 +259,7 @@ struct Harness {
   int last_cas_dir=-1;
 
   FILE* trace=nullptr;
+  FILE* latf=nullptr;       // per-sample accept->first-CAS latencies (for the CDF plot)
   Metrics m;
   bool stalled=false;
   long gcyc=0;              // global active-cycle counter (excludes reset bubbles)
@@ -249,7 +309,8 @@ struct Harness {
       auto& f = accept_ts[wr*N_BANK+bank];
       if (!f.empty()) {
         long lat = cyc - f.front(); f.pop_front();
-        if (lat >= 0) { if (m.lat_min<0||lat<m.lat_min) m.lat_min=lat; if (lat>m.lat_max) m.lat_max=lat; m.lat_sum+=lat; m.lat_n++; }
+        if (lat >= 0) { if (m.lat_min<0||lat<m.lat_min) m.lat_min=lat; if (lat>m.lat_max) m.lat_max=lat; m.lat_sum+=lat; m.lat_n++;
+                        if (latf) fprintf(latf, "%ld\n", lat); }
       }
     }
     if (k==K_PRE||k==K_REF) {
@@ -264,7 +325,7 @@ struct Harness {
   long outstanding() { long s=0; for (auto& f: accept_ts) s += (long)f.size(); return s; }
 
   // run one pattern of N requests, refresh-free, in segments; accumulate metrics in m (raw cycles)
-  bool run(const Pattern& P, int N, const std::string& tracepath) {
+  bool run(const Pattern& P, int N, const std::string& dir) {
     m = Metrics{}; gcyc = 0; stalled = false;
     for (auto& d : q_rd) d.clear(); for (auto& d : q_wr) d.clear();
     for (auto& d : qb_rd) d.clear(); for (auto& d : qb_wr) d.clear();
@@ -277,8 +338,10 @@ struct Harness {
       else            { q_rd[q.rank].push_back(pkt); qb_rd[q.rank].push_back(bank); }
     }
 
-    trace = fopen(tracepath.c_str(), "w");
+    trace = fopen((dir + "/trace_" + std::string(P.name) + ".csv").c_str(), "w");
     if (trace) fprintf(trace, "cycle,rank,bg,ba,kind,tag\n");
+    latf = fopen((dir + "/lat_" + std::string(P.name) + ".csv").c_str(), "w");
+    if (latf) fprintf(latf, "lat_nck\n");
 
     int segments = 0;
     while (queues_work()) {
@@ -310,6 +373,7 @@ struct Harness {
       m.cycles += lc;
     }
     if (trace) { fclose(trace); trace = nullptr; }
+    if (latf)  { fclose(latf);  latf  = nullptr; }
     return !stalled && (m.nRD + m.nWR) >= N;
   }
 };
@@ -333,6 +397,9 @@ int main(int argc, char** argv) {
   if (PKT_W_g > 64) { fprintf(stderr, "PKT_W %d > 64 unsupported\n", PKT_W_g); return 2; }
 
   int N = get_plus_int(ctx, "reqs", 8000);
+  std::string onlys = ctx->commandArgsPlusMatch("only");   // +only=<pattern> runs just one
+  std::string only;
+  { auto p=onlys.find('='); if (!onlys.empty()&&p!=std::string::npos) only = onlys.substr(p+1); }
 
   const double F_CK_HZ = 3.2e9;   // gear-1 mclk = nCK = DDR5-6400 CK
   const double LINE_B  = 64.0;    // one CAS = one 64 B line (BL16 x 32b subchannel)
@@ -357,8 +424,8 @@ int main(int argc, char** argv) {
   Harness H(top, nranks);
 
   for (const auto& P : PATTERNS) {
-    std::string tpath = dir + "/trace_" + std::string(P.name) + ".csv";
-    bool done = H.run(P, N, tpath);
+    if (!only.empty() && only != P.name) continue;
+    bool done = H.run(P, N, dir);
     const char* status = done ? "yes" : (H.stalled ? "STALL" : "part");
     Metrics& m = H.m;
 
