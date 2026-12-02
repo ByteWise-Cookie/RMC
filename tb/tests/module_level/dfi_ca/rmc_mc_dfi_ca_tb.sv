@@ -28,9 +28,9 @@ module rmc_mc_dfi_ca_tb;
   rmc_mc_dfi_ca #(.CA_W(CA_W), .ROW_W(ROW_W), .COL_W(COL_W), .BG_W(BG_W), .BA_W(BA_W)) dut (
     // inputs
     .clk(clk), .rst_n(rst_n),
-    .cmd_valid(cmd_valid), .cmd_kind(cmd_kind), .bg(bg), .ba(ba), .row(row), .col(col),
+    .arb_dfi_cmd_valid(cmd_valid), .arb_dfi_cmd_kind(cmd_kind), .arb_dfi_bg(bg), .arb_dfi_ba(ba), .arb_dfi_row(row), .arb_dfi_col(col),
     // outputs
-    .dfi_cs_n(dfi_cs_n), .dfi_address(dfi_address), .ca_busy(ca_busy), .accept(accept)
+    .dfi_cs_n(dfi_cs_n), .dfi_address(dfi_address), .dfi_arb_ca_busy(ca_busy), .dfi_arb_accept(accept)
   );
 
   task automatic drive(input logic v, input logic [2:0] k); cmd_valid=v; cmd_kind=k; endtask

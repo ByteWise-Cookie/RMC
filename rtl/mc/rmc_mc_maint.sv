@@ -5,13 +5,13 @@
 // down-counters): deadlines are absolute gc values, eligibility a wrap-safe sign compare.
 //
 // A tREFI tick raises a pending-refresh credit (postponement allowed, saturating). While a
-// refresh is pending the engine asserts maint_pending, which tells every bank to stop activating,
-// drain and precharge. Once all banks report idle it raises maint_req to the L3 CA-mux (refresh is
-// top priority); when the mux consumes it (maint_granted) a tRFC timer runs, then maint_done pulses
+// refresh is pending the engine asserts maint_bank_pending, which tells every bank to stop activating,
+// drain and precharge. Once all banks report idle it raises maint_arb_req to the L3 CA-mux (refresh is
+// top priority); when the mux consumes it (arb_maint_granted) a tRFC timer runs, then maint_bank_done pulses
 // to release the banks (MAINTING -> IDLE) and one credit is retired.
 //
-// maint_pending stays asserted through the whole drain + refresh so no new ACT slips in; the top
-// ANDs ~maint_pending into each bank's can_act. The all-bank grant is driven by the top (grant_maint
+// maint_bank_pending stays asserted through the whole drain + refresh so no new ACT slips in; the top
+// ANDs ~maint_bank_pending into each bank's can_act. The all-bank grant is driven by the top (grant_maint
 // to every bank of the rank) on the picked maint command.
 
 module rmc_mc_maint #(
@@ -29,13 +29,13 @@ module rmc_mc_maint #(
   input  logic [RFC_W-1:0]  t_rfc,          // refresh cycle (all-bank)
 
   // rank state / arb handshake
-  input  logic              all_banks_idle, // every bank precharged (state == IDLE)
-  input  logic              maint_granted,  // the L3 CA-mux consumed the maint command this cycle
+  input  logic              bank_maint_all_idle, // every bank precharged (state == IDLE)
+  input  logic              arb_maint_granted,  // the L3 CA-mux consumed the maint command this cycle
 
   // to the banks and the arb
-  output logic              maint_req,       // request to the L3 priority (top)
-  output logic              maint_pending,   // banks: stop activating, drain + precharge
-  output logic              maint_done       // banks: tRFC elapsed, 1-cycle resume pulse
+  output logic              maint_arb_req,       // request to the L3 priority (top)
+  output logic              maint_bank_pending,   // banks: stop activating, drain + precharge
+  output logic              maint_bank_done       // banks: tRFC elapsed, 1-cycle resume pulse
 );
 
   localparam logic [1:0] S_CNT = 2'd0, S_DRAIN = 2'd1, S_REF = 2'd2;
@@ -61,9 +61,9 @@ module rmc_mc_maint #(
       next_refi <= GC_W'(t_refi);           // first refresh owed one interval after reset
       rfc_dl    <= '0;
       pend      <= '0;
-      maint_done<= 1'b0;
+      maint_bank_done<= 1'b0;
     end else begin
-      maint_done <= 1'b0;                   // default; pulsed on refresh completion
+      maint_bank_done <= 1'b0;                   // default; pulsed on refresh completion
 
       // tREFI interval: bump the pending credit (saturating) and re-arm the next deadline
       if (refi_due) next_refi <= gc + GC_W'(t_refi);
@@ -77,12 +77,12 @@ module rmc_mc_maint #(
 
       unique case (state)
         S_CNT:   if (pend != 0) state <= S_DRAIN;        // a refresh is owed
-        S_DRAIN: if (all_banks_idle & maint_granted) begin
+        S_DRAIN: if (bank_maint_all_idle & arb_maint_granted) begin
                    state  <= S_REF;                      // granted while drained -> run tRFC
                    rfc_dl <= gc + GC_W'(t_rfc);
                  end
         S_REF:   if (rfc_due) begin
-                   maint_done <= 1'b1;                   // release the banks
+                   maint_bank_done <= 1'b1;                   // release the banks
                    // more owed (counting the tick this cycle) -> drain again, else resume counting
                    state <= ((pend + {{(PEND_W-1){1'b0}}, refi_due}) > 1) ? S_DRAIN : S_CNT;
                  end
@@ -91,7 +91,7 @@ module rmc_mc_maint #(
     end
   end
 
-  assign maint_req     = (state == S_DRAIN) & all_banks_idle;
-  assign maint_pending = (state != S_CNT);
+  assign maint_arb_req     = (state == S_DRAIN) & bank_maint_all_idle;
+  assign maint_bank_pending = (state != S_CNT);
 
 endmodule : rmc_mc_maint

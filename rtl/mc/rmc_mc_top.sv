@@ -375,13 +375,13 @@ module rmc_mc_top #(
       rmc_mc_dfi_ca #( .CA_W(CA_W), .ROW_W(ROW_W), .COL_W(11), .BG_W(BG_W), .BA_W(BANK_PER_BG_W) ) u_dfi (
         // inputs
         .clk(mclk), .rst_n(mreset),
-        .cmd_valid(cmd_valid), .cmd_kind(cmd_kind),
-        .bg(cmd_bank[BANK_W-1 : BANK_PER_BG_W]), .ba(cmd_bank[BANK_PER_BG_W-1:0]),
-        .row(bank_out_row[cmd_bank]), .col(11'(bank_out_col[cmd_bank])),
+        .arb_dfi_cmd_valid(cmd_valid), .arb_dfi_cmd_kind(cmd_kind),
+        .arb_dfi_bg(cmd_bank[BANK_W-1 : BANK_PER_BG_W]), .arb_dfi_ba(cmd_bank[BANK_PER_BG_W-1:0]),
+        .arb_dfi_row(bank_out_row[cmd_bank]), .arb_dfi_col(11'(bank_out_col[cmd_bank])),
 
         // outputs
         .dfi_cs_n(dfi_cs_n[g]), .dfi_address(dfi_address[g]),
-        .ca_busy(ca_busy), .accept(accept)
+        .dfi_arb_ca_busy(ca_busy), .dfi_arb_accept(accept)
       );
 
       // grant decode: the taken class drives a one-hot into its target bank; the others stay 0.
@@ -439,11 +439,11 @@ module rmc_mc_top #(
         // inputs
         .clk(mclk), .rst_n(mreset), .gc(gc),
         .t_refi(tmg[g].t_refi), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
-        .all_banks_idle(&bank_idle),
-        .maint_granted(sel_maint & accept),
+        .bank_maint_all_idle(&bank_idle),
+        .arb_maint_granted(sel_maint & accept),
 
         // outputs
-        .maint_req(maint_req), .maint_pending(maint_pending), .maint_done(maint_done)
+        .maint_arb_req(maint_req), .maint_bank_pending(maint_pending), .maint_bank_done(maint_done)
       );
 
     end

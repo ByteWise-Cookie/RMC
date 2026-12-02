@@ -6,8 +6,8 @@
 //
 // DDR5 ACT / RD / WR are TWO-cycle commands (CA[13:0] over two consecutive CK): the first beat on
 // CS_n=L, the second on CS_n=H. PRE (PREpb) and REF (REFab) are one-cycle. So a two-cycle command
-// holds the CA bus for the next cycle too; ca_busy stalls the scheduler's next issue while the
-// second beat is driven. accept pulses the cycle a command is actually taken (= the issue grant).
+// holds the CA bus for the next cycle too; dfi_arb_ca_busy stalls the scheduler's next issue while the
+// second beat is driven. dfi_arb_accept pulses the cycle a command is actually taken (= the issue grant).
 //
 // Gear-1 only: one command phase per cycle. Multi-gear (2/4 phases/cycle for a geared-down mclk) is
 // a later change and needs multi-command issue upstream.
@@ -28,20 +28,20 @@ module rmc_mc_dfi_ca #(
   input  logic              rst_n,
 
   // from the L3 CA-mux / grant decode
-  input  logic              cmd_valid,
-  input  logic [2:0]        cmd_kind,       // KIND_*
-  input  logic [BG_W-1:0]   bg,
-  input  logic [BA_W-1:0]   ba,
-  input  logic [ROW_W-1:0]  row,            // ACT row address
-  input  logic [COL_W-1:0]  col,            // RD/WR column address C[10:0]
+  input  logic              arb_dfi_cmd_valid,
+  input  logic [2:0]        arb_dfi_cmd_kind,       // KIND_*
+  input  logic [BG_W-1:0]   arb_dfi_bg,
+  input  logic [BA_W-1:0]   arb_dfi_ba,
+  input  logic [ROW_W-1:0]  arb_dfi_row,            // ACT arb_dfi_row address
+  input  logic [COL_W-1:0]  arb_dfi_col,            // RD/WR column address C[10:0]
 
   // DFI gear-1 command/address (one phase)
   output logic              dfi_cs_n,
   output logic [CA_W-1:0]   dfi_address,
 
   // back to the scheduler
-  output logic              ca_busy,        // 2nd beat of a 2-cycle command occupies the CA bus
-  output logic              accept          // cmd taken this cycle (= issue grant to the arb/banks)
+  output logic              dfi_arb_ca_busy,        // 2nd beat of a 2-cycle command occupies the CA bus
+  output logic              dfi_arb_accept          // cmd taken this cycle (= issue grant to the arb/banks)
 );
 
   localparam logic [2:0] KIND_NOP = 3'd0, KIND_ACT = 3'd1, KIND_RD = 3'd2,
@@ -54,12 +54,12 @@ module rmc_mc_dfi_ca #(
   localparam logic RIR_1X  = 1'b1;          // refresh interval rate = 1x
 
   // normalize address fields to the DDR5 pin counts (zero-fill if a config is narrower)
-  wire [17:0] r   = 18'(row);
-  wire [10:0] c   = 11'(col);
-  wire [2:0]  gbg = 3'(bg);
-  wire [1:0]  bba = 2'(ba);
+  wire [17:0] r   = 18'(arb_dfi_row);
+  wire [10:0] c   = 11'(arb_dfi_col);
+  wire [2:0]  gbg = 3'(arb_dfi_bg);
+  wire [1:0]  bba = 2'(arb_dfi_ba);
 
-  wire two_cycle = (cmd_kind == KIND_ACT) || (cmd_kind == KIND_RD) || (cmd_kind == KIND_WR);
+  wire two_cycle = (arb_dfi_cmd_kind == KIND_ACT) || (arb_dfi_cmd_kind == KIND_RD) || (arb_dfi_cmd_kind == KIND_WR);
 
   // 2nd-beat sequencer
   logic              busy;
@@ -69,17 +69,17 @@ module rmc_mc_dfi_ca #(
   logic [2:0]        gbg_q;
   logic [1:0]        bba_q;
 
-  assign accept  = cmd_valid & ~busy;       // a new command can be taken only when the bus is free
-  assign ca_busy = busy;
+  assign dfi_arb_accept  = arb_dfi_cmd_valid & ~busy;       // a new command can be taken only when the bus is free
+  assign dfi_arb_ca_busy = busy;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       busy  <= 1'b0;
       k_q   <= KIND_NOP;
       r_q   <= '0; c_q <= '0; gbg_q <= '0; bba_q <= '0;
-    end else if (accept & two_cycle) begin
+    end else if (dfi_arb_accept & two_cycle) begin
       busy  <= 1'b1;                         // drive the 2nd beat next cycle
-      k_q   <= cmd_kind;
+      k_q   <= arb_dfi_cmd_kind;
       r_q   <= r; c_q <= c; gbg_q <= gbg; bba_q <= bba;
     end else begin
       busy  <= 1'b0;
@@ -125,9 +125,9 @@ module rmc_mc_dfi_ca #(
     if (busy) begin
       dfi_cs_n    = 1'b1;                     // 2nd beat of a 2-cycle command is on CS_n=H
       dfi_address = enc_cyc1(k_q, r_q, c_q);
-    end else if (accept) begin
+    end else if (dfi_arb_accept) begin
       dfi_cs_n    = 1'b0;                     // command beat on CS_n=L
-      dfi_address = enc_cyc0(cmd_kind, gbg, bba, r);
+      dfi_address = enc_cyc0(arb_dfi_cmd_kind, gbg, bba, r);
     end else begin
       dfi_cs_n    = 1'b1;                     // Deselect
       dfi_address = '0;

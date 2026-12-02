@@ -26,9 +26,9 @@ module rmc_mc_maint_tb;
   rmc_mc_maint #(.GC_W(GC_W), .REFI_W(REFI_W), .RFC_W(RFC_W), .PEND_W(PEND_W)) dut (
     // inputs
     .clk(clk), .rst_n(rst_n), .gc(gc), .t_refi(t_refi), .t_rfc(t_rfc),
-    .all_banks_idle(all_banks_idle), .maint_granted(maint_granted),
+    .bank_maint_all_idle(all_banks_idle), .arb_maint_granted(maint_granted),
     // outputs
-    .maint_req(maint_req), .maint_pending(maint_pending), .maint_done(maint_done)
+    .maint_arb_req(maint_req), .maint_bank_pending(maint_pending), .maint_bank_done(maint_done)
   );
 
   task automatic do_reset(input int refi, input int rfc);
