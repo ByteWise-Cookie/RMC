@@ -27,8 +27,8 @@ import rmc_cfg_pkg::*;
 
 module rmc_bank #(
   parameter int Q_DEPTH    = BANK_Q_DEPTH, // cas_fifo / row_miss_fifo depth (= P_MAX)
-  parameter int IDX_W      = 5,            // CIF rob_index tag width
-  parameter int SPTR_W     = 10,           // payload pointer (mem_ptr / sram slot)
+  parameter int IDX_W      = CFG_ROB_IDX_W, // CIF rob_index tag width (= clog2 CFG_ROB_DEPTH)
+  parameter int SPTR_W     = CFG_SLOT_W,    // payload pointer / sram slot (= clog2 LINE_BUDGET)
   parameter int MAX_WEIGHT = 8             // row-hit streak cap: close the page after this many hits
 )(
   input  logic              clk,

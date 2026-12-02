@@ -115,6 +115,88 @@ package rmc_cfg_pkg;
 
   // ---- per-bank path sizing (STAGE 24 -> STAGE 12/15) ----
   parameter int BANK_Q_DEPTH = P_MAX;    // row-hit store / cas_fifo depth per bank
+                                         // = P_MAX: max row-hit train the interleave can queue to
+                                         // one bank. Set by the address map, not by throughput; the
+                                         // refresh/BDP absorber is the per-channel data SRAM below.
+
+  // Analytic buffer-depth sizing (full derivation + numbers in docs/sizing.md).
+  // Principle: no internal MC/CIF queue may backpressure the client before a genuine DRAM
+  // limit does. Every line-holding buffer is sized to cover the round-trip bandwidth-delay
+  // product (so the command pipe never drains) PLUS a worst-case tRFC all-bank refresh blackout
+  // (so a refresh never propagates upstream). Timings are nCK = mclk cycles (gear-1: 1 mclk/nCK).
+  // Per-gen constants mirror the JESD79 AC tables (and the csr_config <gen>/timing shadows).
+
+  // worst-case all-bank refresh tRFC1, per gen (nCK). DDR5-6400/16Gb: 410 ns (JESD79-5 refresh
+  // table). DDR4-3200/8Gb: 350 ns (JESD79-4). density stated in docs/sizing.md.
+  function automatic int trfc1_nck(ddr_gen_e g);
+    case (g)
+      DDR4:    return 560;    // 350 ns / 0.625 ns
+      DDR5:    return 1312;   // 410 ns / 0.3125 ns  (matches rmc_mc_timing_pkg t_rfc1)
+      default: return 1312;
+    endcase
+  endfunction
+
+  // min CAS->CAS spacing tCCD_S = BL/2 (nCK) = the peak-throughput cadence (1 line / tCCD_S).
+  function automatic int tccd_s_nck(ddr_gen_e g);
+    case (g)
+      DDR4:    return 4;      // BL8 / 2
+      DDR5:    return 8;      // BL16 / 2  (matches rmc_mc_timing_pkg t_ccd_s)
+      default: return 8;
+    endcase
+  endfunction
+
+  // read round-trip latency budget (row-miss), nCK: ACT(tRCD)+CL+burst + DFI/PHY round trip
+  // + CDC async-FIFO crossing + CIF split/response pipe. The DFI/PHY leg is an ASSUMPTION
+  // (interface stubbed); refresh dominates the budget ~8x so the estimate is non-critical.
+  function automatic int lrt_nck(ddr_gen_e g);
+    case (g)
+      DDR4:    return 86;     // 22+22+4 + 20(PHY) + 8(CDC) + 10(CIF)
+      DDR5:    return 160;    // 46+48+8 + 40(PHY) + 8(CDC) + 10(CIF)
+      default: return 160;
+    endcase
+  endfunction
+
+  // lines (64 B) produced at peak during one refresh blackout and during one round trip. Per
+  // channel; a single-rank-targeted stream sees the full tRFC stall regardless of N_RANKS.
+  parameter int REFRESH_LINES  = trfc1_nck(DDR_GEN) / tccd_s_nck(DDR_GEN);
+  parameter int BW_DELAY_LINES = (lrt_nck(DDR_GEN) + tccd_s_nck(DDR_GEN) - 1) / tccd_s_nck(DDR_GEN);
+  parameter int LINE_BUDGET    = REFRESH_LINES + BW_DELAY_LINES; // per-channel line-holding depth
+
+  // data SRAM slots per channel. N_WDB/N_RDB = LINE_BUDGET so neither the BDP nor a tRFC backlog
+  // backpressures the client. Not forced pow2 (frptr wraps modulo N_SLOTS); kept exact.
+  parameter int CFG_N_WDB = LINE_BUDGET;   // WD-SRAM slots/channel  (BDP + refresh, lines)
+  parameter int CFG_N_RDB = LINE_BUDGET;   // RD-SRAM slots/channel  (BDP + refresh, lines)
+
+  // outstanding AXI requests per direction (ROB depth). Covers the BDP across all channels for
+  // the worst-case 1-line request (N_CH * BW_DELAY_LINES), rounded up to a power of two (the read
+  // splitter's shared queue depth = ROB_DEPTH must be pow2), capped well under 2^AXI_IDW. Full
+  // single-line refresh hiding (N_CH*LINE_BUDGET) is deliberately NOT provisioned: single-beat
+  // traffic is latency- not bandwidth-bound and may legitimately refresh-stall.
+  parameter int ROB_BDP       = N_CH * BW_DELAY_LINES;
+  parameter int CFG_ROB_DEPTH = 1 << $clog2(ROB_BDP);   // next pow2 >= N_CH*BDP  (= 64)
+
+  // AW descriptor buffer = ROB depth so it never fills before the ROB (MAS note, aw_reqbuf).
+  parameter int CFG_AW_REQBUF_DEPTH = CFG_ROB_DEPTH;
+
+  // W-beat decoupling FIFO (AXI W -> accumulator). NOT a refresh absorber (WD-SRAM is); depth
+  // covers the write front-end pipe (AW capture + stage shape + pkt_gen) so W does not stall
+  // between requests. Decoupling constant, gen-independent.
+  parameter int CFG_W_DATA_FIFO_DEPTH = 8;
+
+  // CDC async FIFOs at the CIF<->MC boundary (per channel, per direction, request + completion).
+  // Boundary not yet instantiated (rank demux + FIFO stubbed); the knob lives here. Depth = BDP
+  // in packets + synchroniser/pointer slack, rounded up to pow2 (Gray-pointer wrap needs pow2).
+  parameter int ASYNC_CDC_SLACK       = 2*2 + 2; // 2 SYNC_STAGES each way + Gray pointer latency
+  parameter int CFG_ASYNC_REQ_DEPTH   = 1 << $clog2(BW_DELAY_LINES + ASYNC_CDC_SLACK); // = 32
+  parameter int CFG_ASYNC_CMPL_DEPTH  = CFG_ASYNC_REQ_DEPTH;                            // = 32
+
+  // derived tag/slot widths (single source for CIF and MC; keeps the packet slot/rob_idx fields
+  // consistent across the CIF<->MC boundary when it is wired).
+  parameter int CFG_ROB_IDX_W = (CFG_ROB_DEPTH > 1) ? $clog2(CFG_ROB_DEPTH) : 1; // = 6
+  parameter int CFG_WD_SLOT_W = (CFG_N_WDB > 1) ? $clog2(CFG_N_WDB) : 1;         // = 8
+  parameter int CFG_RD_SLOT_W = (CFG_N_RDB > 1) ? $clog2(CFG_N_RDB) : 1;         // = 8
+  parameter int CFG_SLOT_W    = (CFG_WD_SLOT_W > CFG_RD_SLOT_W) ? CFG_WD_SLOT_W
+                                                                : CFG_RD_SLOT_W; // MC packet slot field
 
   // ---- programmable address map (runtime, CSR-driven) ----
   // The map is a per-destination-bit source select: every decoded output bit

@@ -17,10 +17,10 @@ module rmc_cif #(
   parameter int AXI_IDW   = 8,
   parameter int AXI_AW    = 48,        // map needs >=41 (row ends at bit 40)
   // AXI_DW is rmc_cfg_pkg::AXI_DW = PKT_BYTES*8 = 64 B (one line per AXI beat).
-  parameter int ROB_DEPTH = 32,        // physical ROB entries per direction  [root knob]
+  parameter int ROB_DEPTH = CFG_ROB_DEPTH, // outstanding reqs/dir = next pow2 >= N_CH*BDP (64) [root knob]
   parameter int MAX_PKTS  = MAX_REQ_PKTS, // lines per request: 4KB/64B = 64   [root knob]
-  parameter int N_WDB     = 64,        // WD_SRAM slots per channel (>= MAX_PKTS)
-  parameter int N_RDB     = 64,        // RD_SRAM slots per channel (>= MAX_PKTS)
+  parameter int N_WDB     = CFG_N_WDB, // WD_SRAM slots/ch = LINE_BUDGET (BDP + tRFC refresh)
+  parameter int N_RDB     = CFG_N_RDB, // RD_SRAM slots/ch = LINE_BUDGET (BDP + tRFC refresh)
 
   // derived widths (localparam: not overridable, visible to port list)
   localparam int SRAM_W    = PKT_BYTES * 8,                           // one 64 B line
@@ -309,7 +309,7 @@ module rmc_cif #(
   logic                w_fifo_mvalid, w_fifo_mready, w_fifo_mlast;
   logic [AXI_DW-1:0]   w_fifo_mdata;
   logic [STRB_W-1:0]   w_fifo_mstrb;
-  rmc_cif_w_data_fifo #(.DEPTH (8)) u_w_data_fifo (
+  rmc_cif_w_data_fifo #(.DEPTH (CFG_W_DATA_FIFO_DEPTH)) u_w_data_fifo (
     // inputs
     .aclk (aclk), .aresetn (aresetn),
     .axi_wfifo_valid (wvalid), .axi_wfifo_wdata (wdata), .axi_wfifo_wstrb (wstrb), .axi_wfifo_wlast (wlast),

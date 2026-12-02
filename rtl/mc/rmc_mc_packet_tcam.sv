@@ -38,8 +38,8 @@ import rmc_cfg_pkg::*;
 module rmc_mc_packet_tcam #(
   parameter bit DIR_IS_READ = 1'b1,            // 1 = read TCAM, 0 = write TCAM (its WLRE mode)
   parameter int DEPTH       = PKTS_PER_RANK,   // table entries
-  parameter int ROB_IDX_W   = 5,               // CIF rob_index tag width
-  parameter int SLOT_W      = 6,               // WD/RD-SRAM slot width
+  parameter int ROB_IDX_W   = CFG_ROB_IDX_W,   // CIF rob_index tag width (= clog2 CFG_ROB_DEPTH)
+  parameter int SLOT_W      = CFG_SLOT_W,       // WD/RD-SRAM slot width (= clog2 LINE_BUDGET)
 
   // derived
   localparam int PTR_W    = (DEPTH > 1) ? $clog2(DEPTH) : 1,

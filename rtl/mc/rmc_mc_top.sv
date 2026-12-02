@@ -48,8 +48,8 @@ import rmc_mc_timing_pkg::*;
 
 module rmc_mc_top #(
   parameter int DEPTH     = PKTS_PER_RANK,   // scheduler entries per direction, per rank
-  parameter int ROB_IDX_W = 5,               // CIF rob_index tag width
-  parameter int SLOT_W    = 6,               // WD/RD-SRAM slot width
+  parameter int ROB_IDX_W = CFG_ROB_IDX_W,   // CIF rob_index tag width (= clog2 CFG_ROB_DEPTH)
+  parameter int SLOT_W    = CFG_SLOT_W,       // WD/RD-SRAM slot width (= clog2 LINE_BUDGET)
   parameter int QUANTUM   = 8,               // WLRE back-to-back issues before a forced yield
   parameter rmc_timing_t T_INIT = RMC_TIMING_DFLT, // scoreboard timing at reset (sim: scaled set)
 
