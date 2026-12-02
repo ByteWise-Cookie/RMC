@@ -34,9 +34,9 @@ module rmc_mc_bank_sb_tb;
     // inputs
     .mclk(clk), .mreset(rst_n), .gc(gc),
     .t_rcd(t_rcd), .t_rp(t_rp), .t_ras(t_ras), .t_rtp(t_rtp), .t_wr(t_wr),
-    .grant_act(grant_act), .grant_cas(grant_cas), .grant_pre(grant_pre), .cas_is_write(cas_is_write),
+    .arb_sb_grant_act(grant_act), .arb_sb_grant_cas(grant_cas), .arb_sb_grant_pre(grant_pre), .arb_sb_cas_is_write(cas_is_write),
     // outputs
-    .can_act(can_act), .can_cas(can_cas), .can_pre(can_pre)
+    .sb_bank_can_act(can_act), .sb_bank_can_cas(can_cas), .sb_bank_can_pre(can_pre)
   );
 
   // one-cycle grant pulses; capture the gc value the DUT timestamps against (the pre-edge gc)

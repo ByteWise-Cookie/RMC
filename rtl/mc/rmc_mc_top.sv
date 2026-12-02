@@ -222,11 +222,11 @@ module rmc_mc_top #(
           .gc(gc),
           .t_rcd(TIMER_W'(tmg[g].t_rcd)), .t_rp(TIMER_W'(tmg[g].t_rp)), .t_ras(TIMER_W'(tmg[g].t_ras)),
           .t_rtp(TIMER_W'(tmg[g].t_rtp)), .t_wr(TIMER_W'(tmg[g].t_wr_eff)),
-          .grant_act(grant_act[b]), .grant_cas(grant_cas[b]), .grant_pre(grant_pre[b]),
-          .cas_is_write(~out_is_read[g]),
+          .arb_sb_grant_act(grant_act[b]), .arb_sb_grant_cas(grant_cas[b]), .arb_sb_grant_pre(grant_pre[b]),
+          .arb_sb_cas_is_write(~out_is_read[g]),
 
           // outputs
-          .can_act(sb_can_act), .can_cas(sb_can_cas), .can_pre(sb_can_pre)
+          .sb_bank_can_act(sb_can_act), .sb_bank_can_cas(sb_can_cas), .sb_bank_can_pre(sb_can_pre)
         );
 
         rmc_bank #( .IDX_W(ROB_IDX_W), .SPTR_W(SLOT_W) ) u_bank (
