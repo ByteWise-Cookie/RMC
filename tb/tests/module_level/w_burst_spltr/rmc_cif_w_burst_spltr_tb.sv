@@ -46,15 +46,15 @@ module rmc_cif_w_burst_spltr_tb;
   rmc_cif_w_burst_spltr #(.ROB_DEPTH(ROB_DEPTH), .MAX_PKTS(MAX_PKTS), .AXI_AW(AXI_AW), .AXI_IDW(AXI_IDW)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .aw_request_valid(aw_request_valid), .aw_id(aw_id), .aw_len(aw_len), .aw_size(aw_size),
-    .phy_adr(phy_adr), .error(error), .addr_map(addr_map),
-    .rob_idx_in(rob_idx_in), .rob_free(rob_free), .drain_done(drain_done), .ld_ready(ld_ready),
+    .awbuf_wspl_valid(aw_request_valid), .awbuf_wspl_id(aw_id), .awbuf_wspl_len(aw_len), .awbuf_wspl_size(aw_size),
+    .awbuf_wspl_addr(phy_adr), .awbuf_wspl_err(error), .csr_wspl_addr_map(addr_map),
+    .wrob_wspl_rob_idx(rob_idx_in), .wrob_wspl_free(rob_free), .wacc_wspl_drain_done(drain_done), .wpkt_wspl_ld_ready(ld_ready),
     // outputs
-    .burst_splitter_ready(burst_splitter_ready),
-    .admit_valid(admit_valid), .admit_id(admit_id), .admit_resp(admit_resp),
-    .seg_last(seg_last), .seg_rob_idx(seg_rob_idx), .seg_npkts_ch(seg_npkts_ch),
-    .stage_en(stage_en), .skip(skip), .stage_len(stage_len), .stage_size(stage_size),
-    .ld_valid(ld_valid), .ld_ch(ld_ch), .ld_daddr(ld_daddr), .ld_rob_idx(ld_rob_idx)
+    .wspl_awbuf_ready(burst_splitter_ready),
+    .wspl_wrob_admit_valid(admit_valid), .wspl_wrob_admit_id(admit_id), .wspl_wrob_admit_resp(admit_resp),
+    .wspl_wrob_seg_last(seg_last), .wspl_wrob_seg_rob_idx(seg_rob_idx), .wspl_wrob_seg_npkts_ch(seg_npkts_ch),
+    .wspl_wacc_stage_en(stage_en), .wspl_wacc_skip(skip), .wspl_wacc_stage_len(stage_len), .wspl_wacc_stage_size(stage_size),
+    .wspl_wpkt_ld_valid(ld_valid), .wspl_wpkt_ld_ch(ld_ch), .wspl_wpkt_ld_daddr(ld_daddr), .wspl_wpkt_ld_rob_idx(ld_rob_idx)
   );
 
   // reference decode for a line address
