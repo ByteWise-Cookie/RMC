@@ -8,7 +8,7 @@
 //
 // Push on a validated AW request (id/addr/len/size from the AW channel, error[1:0] = the
 // validator's BRESP verdict: 00 ok / 10 SLVERR / 11 DECERR). Pop when the splitter captures
-// the request to walk it. full gates the AW accept so the buffer never overflows (size it
+// the request to walk it. awbuf_axi_full gates the AW accept so the buffer never overflows (size it
 // >= the ROB depth so it never fills before the ROB does).
 
 import rmc_cfg_pkg::*;
@@ -24,23 +24,23 @@ module rmc_cif_aw_reqbuf #(
   input  logic                   aclk,
   input  logic                   aresetn,
 
-  // push: a validated AW request (id/addr/len/size from AW, error from the validator)
-  input  logic                   push,
-  input  logic [AXI_IDW-1:0]     in_id,
-  input  logic [AXI_AW-1:0]      in_addr,
-  input  logic [7:0]             in_len,
-  input  logic [2:0]             in_size,
-  input  logic [1:0]             in_err,            // validator BRESP (00 ok / 10 SLVERR / 11 DECERR)
-  output logic                   full,              // gates the AW accept
+  // axi_awbuf_push: a validated AW request (id/addr/len/size from AW, error from the validator)
+  input  logic                   axi_awbuf_push,
+  input  logic [AXI_IDW-1:0]     axi_awbuf_id,
+  input  logic [AXI_AW-1:0]      axi_awbuf_addr,
+  input  logic [7:0]             axi_awbuf_len,
+  input  logic [2:0]             axi_awbuf_size,
+  input  logic [1:0]             val_awbuf_err,            // validator BRESP (00 ok / 10 SLVERR / 11 DECERR)
+  output logic                   awbuf_axi_full,              // gates the AW accept
 
-  // pop: the splitter takes the oldest request to walk it
-  output logic                   valid,             // a request is waiting
-  input  logic                   pop,
-  output logic [AXI_IDW-1:0]     out_id,
-  output logic [AXI_AW-1:0]      out_addr,
-  output logic [7:0]             out_len,
-  output logic [2:0]             out_size,
-  output logic [1:0]             out_err
+  // wspl_awbuf_ready: the splitter takes the oldest request to walk it
+  output logic                   awbuf_wspl_valid,             // a request is waiting
+  input  logic                   wspl_awbuf_ready,
+  output logic [AXI_IDW-1:0]     awbuf_wspl_id,
+  output logic [AXI_AW-1:0]      awbuf_wspl_addr,
+  output logic [7:0]             awbuf_wspl_len,
+  output logic [2:0]             awbuf_wspl_size,
+  output logic [1:0]             awbuf_wspl_err
 );
 
   // packed descriptor store
@@ -50,12 +50,12 @@ module rmc_cif_aw_reqbuf #(
   logic [PTR_W-1:0] wptr, rptr;
   logic [OCC_W-1:0] occ;
 
-  assign full  = (occ == OCC_W'(DEPTH));
-  assign valid = (occ != '0);
-  assign {out_id, out_addr, out_len, out_size, out_err} = mem[rptr];
+  assign awbuf_axi_full  = (occ == OCC_W'(DEPTH));
+  assign awbuf_wspl_valid = (occ != '0);
+  assign {awbuf_wspl_id, awbuf_wspl_addr, awbuf_wspl_len, awbuf_wspl_size, awbuf_wspl_err} = mem[rptr];
 
-  wire do_push = push & ~full;
-  wire do_pop  = pop  & valid;
+  wire do_push = axi_awbuf_push & ~awbuf_axi_full;
+  wire do_pop  = wspl_awbuf_ready  & awbuf_wspl_valid;
 
   always_ff @(posedge aclk or negedge aresetn) begin
     if (!aresetn) begin
@@ -70,6 +70,6 @@ module rmc_cif_aw_reqbuf #(
   end
 
   always_ff @(posedge aclk)
-    if (do_push) mem[wptr] <= {in_id, in_addr, in_len, in_size, in_err};
+    if (do_push) mem[wptr] <= {axi_awbuf_id, axi_awbuf_addr, axi_awbuf_len, axi_awbuf_size, val_awbuf_err};
 
 endmodule : rmc_cif_aw_reqbuf

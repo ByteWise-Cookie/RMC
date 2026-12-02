@@ -22,9 +22,9 @@ module rmc_cif_w_data_fifo_tb;
   rmc_cif_w_data_fifo #(.DEPTH(DEPTH)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .s_valid(s_valid), .s_wdata(s_wdata), .s_wstrb(s_wstrb), .s_wlast(s_wlast), .m_ready(m_ready),
+    .axi_wfifo_valid(s_valid), .axi_wfifo_wdata(s_wdata), .axi_wfifo_wstrb(s_wstrb), .axi_wfifo_wlast(s_wlast), .wacc_wfifo_ready(m_ready),
     // outputs
-    .s_ready(s_ready), .m_valid(m_valid), .m_wdata(m_wdata), .m_wstrb(m_wstrb), .m_wlast(m_wlast)
+    .wfifo_axi_ready(s_ready), .wfifo_wacc_valid(m_valid), .wfifo_wacc_data(m_wdata), .wfifo_wacc_strb(m_wstrb), .wfifo_wacc_last(m_wlast)
   );
 
   task automatic do_push(input logic [DW-1:0] d, input logic [STRB_W-1:0] st, input logic last);

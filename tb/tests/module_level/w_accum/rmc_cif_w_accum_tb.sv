@@ -27,11 +27,11 @@ module rmc_cif_w_accum_tb;
   rmc_cif_w_accum dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .wvalid(wvalid), .wdata(wdata), .wstrb(wstrb), .wlast(wlast),
-    .stage_en(stage_en), .skip(skip), .stage_len(stage_len), .stage_size(stage_size), .take(take),
+    .wfifo_wacc_valid(wvalid), .wfifo_wacc_data(wdata), .wfifo_wacc_strb(wstrb), .wfifo_wacc_last(wlast),
+    .wspl_wacc_stage_en(stage_en), .wspl_wacc_skip(skip), .wspl_wacc_stage_len(stage_len), .wspl_wacc_stage_size(stage_size), .wpkt_wacc_take(take),
     // outputs
-    .wready(wready), .drain_done(drain_done), .stage_valid(stage_valid),
-    .write_data(write_data), .write_data_strobe(write_data_strobe)
+    .wacc_wfifo_ready(wready), .wacc_wspl_drain_done(drain_done), .wacc_wpkt_stage_valid(stage_valid),
+    .wacc_sram_write_data(write_data), .wacc_sram_write_strobe(write_data_strobe)
   );
 
   // send one W beat; waits until it is accepted (wready)

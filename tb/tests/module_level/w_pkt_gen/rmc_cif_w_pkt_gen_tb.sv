@@ -32,13 +32,13 @@ module rmc_cif_w_pkt_gen_tb;
   rmc_cif_w_pkt_gen #(.ROB_DEPTH(ROB_DEPTH), .N_SLOTS(N_SLOTS)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .ld_valid(ld_valid), .ld_ch(ld_ch), .ld_daddr(ld_daddr), .ld_rob_idx(ld_rob_idx),
-    .stage_valid(stage_valid), .write_in_ptr(write_in_ptr), .sram_ready(sram_ready),
-    .req_fifo_ready(req_fifo_ready),
+    .wspl_wpkt_ld_valid(ld_valid), .wspl_wpkt_ld_ch(ld_ch), .wspl_wpkt_ld_daddr(ld_daddr), .wspl_wpkt_ld_rob_idx(ld_rob_idx),
+    .wacc_wpkt_stage_valid(stage_valid), .frp_wpkt_write_in_ptr(write_in_ptr), .frp_wpkt_sram_ready(sram_ready),
+    .mc_wpkt_req_ready(req_fifo_ready),
     // outputs
-    .ld_ready(ld_ready), .take(take), .alloc(alloc), .wr_en(wr_en),
-    .packet_valid(packet_valid), .packet_rob_index(packet_rob_index),
-    .packet_daddr(packet_daddr), .packet_slot(packet_slot)
+    .wpkt_wspl_ld_ready(ld_ready), .wpkt_wacc_take(take), .wpkt_frp_alloc(alloc), .wpkt_sram_wr_en(wr_en),
+    .wpkt_mc_req_valid(packet_valid), .wpkt_mc_req_rob_index(packet_rob_index),
+    .wpkt_mc_req_daddr(packet_daddr), .wpkt_mc_req_slot(packet_slot)
   );
 
   localparam logic [DADDR_W-1:0] DA = DADDR_W'(34'h1_2345_6789);

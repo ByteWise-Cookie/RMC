@@ -24,11 +24,11 @@ module rmc_cif_aw_reqbuf_tb;
   rmc_cif_aw_reqbuf #(.DEPTH(DEPTH), .AXI_AW(AW), .AXI_IDW(IDW)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .push(push), .in_id(in_id), .in_addr(in_addr), .in_len(in_len), .in_size(in_size), .in_err(in_err),
-    .pop(pop),
+    .axi_awbuf_push(push), .axi_awbuf_id(in_id), .axi_awbuf_addr(in_addr), .axi_awbuf_len(in_len), .axi_awbuf_size(in_size), .val_awbuf_err(in_err),
+    .wspl_awbuf_ready(pop),
     // outputs
-    .full(full), .valid(valid),
-    .out_id(out_id), .out_addr(out_addr), .out_len(out_len), .out_size(out_size), .out_err(out_err)
+    .awbuf_axi_full(full), .awbuf_wspl_valid(valid),
+    .awbuf_wspl_id(out_id), .awbuf_wspl_addr(out_addr), .awbuf_wspl_len(out_len), .awbuf_wspl_size(out_size), .awbuf_wspl_err(out_err)
   );
 
   task automatic do_push(input logic [IDW-1:0] id, input logic [AW-1:0] a,

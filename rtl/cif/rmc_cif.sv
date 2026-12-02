@@ -301,13 +301,13 @@ module rmc_cif #(
   rmc_cif_aw_reqbuf #(.DEPTH (ROB_DEPTH), .AXI_AW (AXI_AW), .AXI_IDW (AXI_IDW)) u_aw_reqbuf (
     // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .push (awvalid & awready), .in_id (awid), .in_addr (awaddr), .in_len (awlen),
-    .in_size (awsize), .in_err (aw_err), .pop (aw_buf_pop),
+    .axi_awbuf_push (awvalid & awready), .axi_awbuf_id (awid), .axi_awbuf_addr (awaddr), .axi_awbuf_len (awlen),
+    .axi_awbuf_size (awsize), .val_awbuf_err (aw_err), .wspl_awbuf_ready (aw_buf_pop),
     //
     // outputs
-    .full (aw_buf_full), .valid (aw_buf_valid),
-    .out_id (aw_buf_id), .out_addr (aw_buf_addr), .out_len (aw_buf_len),
-    .out_size (aw_buf_size), .out_err (aw_buf_err)
+    .awbuf_axi_full (aw_buf_full), .awbuf_wspl_valid (aw_buf_valid),
+    .awbuf_wspl_id (aw_buf_id), .awbuf_wspl_addr (aw_buf_addr), .awbuf_wspl_len (aw_buf_len),
+    .awbuf_wspl_size (aw_buf_size), .awbuf_wspl_err (aw_buf_err)
   );
 
   // W data FIFO (AXI W -> accumulator)
@@ -317,12 +317,12 @@ module rmc_cif #(
   rmc_cif_w_data_fifo #(.DEPTH (8)) u_w_data_fifo (
     // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .s_valid (wvalid), .s_wdata (wdata), .s_wstrb (wstrb), .s_wlast (wlast),
-    .m_ready (w_fifo_mready),
+    .axi_wfifo_valid (wvalid), .axi_wfifo_wdata (wdata), .axi_wfifo_wstrb (wstrb), .axi_wfifo_wlast (wlast),
+    .wacc_wfifo_ready (w_fifo_mready),
 
     // outputs
-    .s_ready (wready),
-    .m_valid (w_fifo_mvalid), .m_wdata (w_fifo_mdata), .m_wstrb (w_fifo_mstrb), .m_wlast (w_fifo_mlast)
+    .wfifo_axi_ready (wready),
+    .wfifo_wacc_valid (w_fifo_mvalid), .wfifo_wacc_data (w_fifo_mdata), .wfifo_wacc_strb (w_fifo_mstrb), .wfifo_wacc_last (w_fifo_mlast)
   );
 
   // write ROB handoff + retire nets
@@ -398,29 +398,29 @@ module rmc_cif #(
   rmc_cif_w_accum u_w_accum (
     // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .wvalid (w_fifo_mvalid), .wdata (w_fifo_mdata), .wstrb (w_fifo_mstrb), .wlast (w_fifo_mlast),
-    .stage_en (w_stage_en), .skip (w_skip), .stage_len (w_stage_len), .stage_size (w_stage_size),
-    .take (w_take),
+    .wfifo_wacc_valid (w_fifo_mvalid), .wfifo_wacc_data (w_fifo_mdata), .wfifo_wacc_strb (w_fifo_mstrb), .wfifo_wacc_last (w_fifo_mlast),
+    .wspl_wacc_stage_en (w_stage_en), .wspl_wacc_skip (w_skip), .wspl_wacc_stage_len (w_stage_len), .wspl_wacc_stage_size (w_stage_size),
+    .wpkt_wacc_take (w_take),
 
     // outputs
-    .wready (w_fifo_mready), .drain_done (w_drain_done), .stage_valid (w_stage_valid),
-    .write_data (w_write_data), .write_data_strobe (w_write_strobe)
+    .wacc_wfifo_ready (w_fifo_mready), .wacc_wspl_drain_done (w_drain_done), .wacc_wpkt_stage_valid (w_stage_valid),
+    .wacc_sram_write_data (w_write_data), .wacc_sram_write_strobe (w_write_strobe)
   );
 
   rmc_cif_w_pkt_gen #(.ROB_DEPTH (ROB_DEPTH), .N_SLOTS (N_WDB)) u_w_pkt_gen (
     // inputs
     .aclk (aclk), .aresetn (aresetn),
-    .ld_valid (w_ld_valid), .ld_ch (w_ld_ch), .ld_daddr (w_ld_daddr), .ld_rob_idx (w_ld_rob_idx),
-    .stage_valid (w_stage_valid),
-    .write_in_ptr (w_write_in_ptr), .sram_ready (w_sram_ready),
-    .req_fifo_ready   (async_mc_wr_req_ready),
+    .wspl_wpkt_ld_valid (w_ld_valid), .wspl_wpkt_ld_ch (w_ld_ch), .wspl_wpkt_ld_daddr (w_ld_daddr), .wspl_wpkt_ld_rob_idx (w_ld_rob_idx),
+    .wacc_wpkt_stage_valid (w_stage_valid),
+    .frp_wpkt_write_in_ptr (w_write_in_ptr), .frp_wpkt_sram_ready (w_sram_ready),
+    .mc_wpkt_req_ready   (async_mc_wr_req_ready),
 
     // outputs
-    .ld_ready (w_ld_ready), .take (w_take), .alloc (w_alloc), .wr_en (w_wr_en),
-    .packet_valid     (async_mc_wr_req_valid),
-    .packet_rob_index (async_mc_wr_req_rob_index[0]),   // shared payload, fanned per channel below
-    .packet_daddr     (async_mc_wr_req_daddr[0]),
-    .packet_slot      (async_mc_wr_req_slot[0])
+    .wpkt_wspl_ld_ready (w_ld_ready), .wpkt_wacc_take (w_take), .wpkt_frp_alloc (w_alloc), .wpkt_sram_wr_en (w_wr_en),
+    .wpkt_mc_req_valid     (async_mc_wr_req_valid),
+    .wpkt_mc_req_rob_index (async_mc_wr_req_rob_index[0]),   // shared payload, fanned per channel below
+    .wpkt_mc_req_daddr     (async_mc_wr_req_daddr[0]),
+    .wpkt_mc_req_slot      (async_mc_wr_req_slot[0])
   );
   // pkt_gen drives one shared payload + a per-channel valid; fan the payload to every channel
   // port (the MC only looks at the channel whose valid is high).
@@ -435,13 +435,13 @@ module rmc_cif #(
     rmc_cif_frptr #(.N_SLOTS (N_WDB)) u_frptr (
       // inputs
       .aclk (aclk), .aresetn (aresetn),
-      .alloc        (w_alloc[c]),
-      .free_valid   (wr_retire),
-      .free_burst   (w_rsp_npkts_ch[c]),
+      .wpkt_frp_alloc      (w_alloc[c]),
+      .wrob_frp_free_valid (wr_retire),
+      .wrob_frp_free_burst (w_rsp_npkts_ch[c]),
 
       // outputs
-      .write_in_ptr (w_write_in_ptr[c]),
-      .sram_ready   (w_sram_ready[c])
+      .frp_wpkt_write_in_ptr (w_write_in_ptr[c]),
+      .frp_wpkt_sram_ready   (w_sram_ready[c])
     );
   end
 

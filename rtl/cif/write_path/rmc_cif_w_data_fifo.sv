@@ -5,7 +5,7 @@
 // this is, and the accumulator drains them at its own pace. Pure data path - no control, no
 // reordering (AXI4 W has no WID; beats follow AW order).
 //
-// Standard valid/ready FIFO: s_* is the AXI W side (s_ready gates wready to the master), m_*
+// Standard valid/ready FIFO: s_* is the AXI W side (wfifo_axi_ready gates wready to the master), m_*
 // is the accumulator side. full/empty derive from the occupancy counter.
 
 import rmc_cfg_pkg::*;
@@ -23,18 +23,18 @@ module rmc_cif_w_data_fifo #(
   input  logic                aresetn,
 
   // slave side: AXI W channel in
-  input  logic                s_valid,
-  output logic                s_ready,
-  input  logic [DW-1:0]       s_wdata,
-  input  logic [STRB_W-1:0]   s_wstrb,
-  input  logic                s_wlast,
+  input  logic                axi_wfifo_valid,
+  output logic                wfifo_axi_ready,
+  input  logic [DW-1:0]       axi_wfifo_wdata,
+  input  logic [STRB_W-1:0]   axi_wfifo_wstrb,
+  input  logic                axi_wfifo_wlast,
 
   // master side: to the accumulator
-  output logic                m_valid,
-  input  logic                m_ready,
-  output logic [DW-1:0]       m_wdata,
-  output logic [STRB_W-1:0]   m_wstrb,
-  output logic                m_wlast
+  output logic                wfifo_wacc_valid,
+  input  logic                wacc_wfifo_ready,
+  output logic [DW-1:0]       wfifo_wacc_data,
+  output logic [STRB_W-1:0]   wfifo_wacc_strb,
+  output logic                wfifo_wacc_last
 );
 
   localparam int ENT_W = DW + STRB_W + 1;              // {wdata, wstrb, wlast}
@@ -43,12 +43,12 @@ module rmc_cif_w_data_fifo #(
   logic [PTR_W-1:0] wptr, rptr;
   logic [OCC_W-1:0] occ;
 
-  assign s_ready = (occ != OCC_W'(DEPTH));             // room for a beat
-  assign m_valid = (occ != '0);                        // a beat is waiting
-  assign {m_wdata, m_wstrb, m_wlast} = mem[rptr];
+  assign wfifo_axi_ready = (occ != OCC_W'(DEPTH));             // room for a beat
+  assign wfifo_wacc_valid = (occ != '0);                        // a beat is waiting
+  assign {wfifo_wacc_data, wfifo_wacc_strb, wfifo_wacc_last} = mem[rptr];
 
-  wire do_push = s_valid & s_ready;
-  wire do_pop  = m_valid & m_ready;
+  wire do_push = axi_wfifo_valid & wfifo_axi_ready;
+  wire do_pop  = wfifo_wacc_valid & wacc_wfifo_ready;
 
   always_ff @(posedge aclk or negedge aresetn) begin
     if (!aresetn) begin
@@ -63,6 +63,6 @@ module rmc_cif_w_data_fifo #(
   end
 
   always_ff @(posedge aclk)
-    if (do_push) mem[wptr] <= {s_wdata, s_wstrb, s_wlast};
+    if (do_push) mem[wptr] <= {axi_wfifo_wdata, axi_wfifo_wstrb, axi_wfifo_wlast};
 
 endmodule : rmc_cif_w_data_fifo
