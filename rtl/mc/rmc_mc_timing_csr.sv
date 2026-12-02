@@ -21,13 +21,13 @@ module rmc_mc_timing_csr #(
   input  logic                 rst_n,
 
   // post-training update from the PHY/firmware (stubbed - see header)
-  input  logic                 upd_valid,
-  input  logic [RANK_W-1:0]    upd_rank,
-  input  logic [7:0]           upd_sel,     // field selector (enum TBD with the update spec)
-  input  logic [DATA_W-1:0]    upd_data,
+  input  logic                 phy_csr_upd_valid,
+  input  logic [RANK_W-1:0]    phy_csr_upd_rank,
+  input  logic [7:0]           phy_csr_upd_sel,     // field selector (enum TBD with the update spec)
+  input  logic [DATA_W-1:0]    phy_csr_upd_data,
 
   // per-rank timing shadow (read-only to the MC)
-  output rmc_timing_t [NR-1:0] timing
+  output rmc_timing_t [NR-1:0] csr_mc_timing
 );
 
   rmc_timing_t [NR-1:0] shadow;
@@ -36,10 +36,10 @@ module rmc_mc_timing_csr #(
     if (!rst_n) begin
       for (int r = 0; r < NR; r++) shadow[r] <= T_INIT;
     end
-    // TODO (post-training update spec): decode upd_sel into the addressed field of shadow[upd_rank]
-    // on upd_valid. No write path yet; the shadow holds the reset defaults.
+    // TODO (post-training update spec): decode phy_csr_upd_sel into the addressed field of shadow[phy_csr_upd_rank]
+    // on phy_csr_upd_valid. No write path yet; the shadow holds the reset defaults.
   end
 
-  assign timing = shadow;
+  assign csr_mc_timing = shadow;
 
 endmodule : rmc_mc_timing_csr

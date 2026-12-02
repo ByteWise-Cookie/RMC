@@ -107,10 +107,10 @@ module rmc_mc_top #(
   rmc_mc_timing_csr #( .NR(N_RANKS), .T_INIT(T_INIT) ) u_timing_csr (
     // inputs
     .clk(mclk), .rst_n(mreset),
-    .upd_valid(1'b0), .upd_rank('0), .upd_sel('0), .upd_data('0),
+    .phy_csr_upd_valid(1'b0), .phy_csr_upd_rank('0), .phy_csr_upd_sel('0), .phy_csr_upd_data('0),
 
     // outputs
-    .timing(tmg)
+    .csr_mc_timing(tmg)
   );
 
   genvar g;
