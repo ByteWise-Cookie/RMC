@@ -25,9 +25,9 @@ module rmc_cif_frptr_tb;
 
   rmc_cif_frptr #(.N_SLOTS(N_SLOTS)) dut (
     // inputs
-    .aclk(clk), .aresetn(rst_n), .wpkt_frp_alloc(alloc), .wrob_frp_free_valid(free_valid), .wrob_frp_free_burst(free_burst),
+    .aclk(clk), .aresetn(rst_n), .alloc(alloc), .free_valid(free_valid), .free_burst(free_burst),
     // outputs
-    .frp_wpkt_write_in_ptr(write_in_ptr), .frp_wpkt_sram_ready(sram_ready)
+    .write_in_ptr(write_in_ptr), .sram_ready(sram_ready)
   );
 
   task automatic do_alloc; alloc = 1; step(1); alloc = 0; endtask

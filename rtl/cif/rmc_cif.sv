@@ -185,40 +185,40 @@ module rmc_cif #(
     // inputs
     .aclk           (aclk),
     .aresetn        (aresetn),
-    .addr_map       (addr_map),
-    .cfg_n_ch_log2  (R_NCH_LOG_W'(CH_W)),
-    .ar_valid       (arvalid),
-    .ar_id          (arid),
-    .ar_addr        (araddr),
-    .ar_len         (arlen),
-    .ar_size        (R_SIZE_W'(arsize)),
-    .ar_validated   (ar_ok),
-    .rob_free       (ar_rrob_rdy),
-    .rob_idx        (ar_rob_idx),
-    .pkt_ready      (async_mc_rd_req_ready),
-    .free_valid     ({N_CH{rd_retire}}),              // RD-SRAM free: release each channel's run at retire
-    .free_burst     (rsp_npkts_ch),
+    .csr_rspl_addr_map  (addr_map),
+    .csr_rspl_n_ch_log2 (R_NCH_LOG_W'(CH_W)),
+    .axi_rspl_valid     (arvalid),
+    .axi_rspl_id        (arid),
+    .axi_rspl_addr      (araddr),
+    .axi_rspl_len       (arlen),
+    .axi_rspl_size      (R_SIZE_W'(arsize)),
+    .val_rspl_validated (ar_ok),
+    .rrob_rspl_admit_ready (ar_rrob_rdy),
+    .rrob_rspl_rob_idx  (ar_rob_idx),
+    .mc_rspl_req_ready  (async_mc_rd_req_ready),
+    .rrsp_rspl_free_valid ({N_CH{rd_retire}}),        // RD-SRAM free: release each channel's run at retire
+    .rrob_rspl_free_burst (rsp_npkts_ch),
 
     // outputs
-    .ar_ready       (arready),
-    .admit_valid    (ar_admit_valid),
-    .admit_id       (ar_admit_id),
-    .admit_validated(ar_admit_validated),
-    .admit_npkts    (ar_admit_npkts),
-    .admit_addr_lo  (ar_admit_addr_lo),
-    .admit_len      (ar_admit_len),
-    .admit_size     (ar_admit_size),
-    .admit_base_ch  (ar_admit_base_ch),
-    .admit_ch_mask  (ar_admit_ch_mask),
-    .admit_npkts_ch (ar_admit_npkts_ch),
-    .pkt_valid      (async_mc_rd_req_valid),          // packets out, one stream per channel
-    .pkt_rob_idx    (async_mc_rd_req_rob_index),
-    .pkt_daddr      (async_mc_rd_req_daddr),
-    .pkt_dbuf_adr   (async_mc_rd_req_slot),
-    .seg_last       (ar_seg_last),
-    .seg_rob_idx    (ar_seg_rob_idx),
-    .seg_head_ptr   (ar_seg_head_ptr),
-    .idle           (/* unused */)
+    .rspl_axi_ready     (arready),
+    .rspl_rrob_admit_valid    (ar_admit_valid),
+    .rspl_rrob_admit_id       (ar_admit_id),
+    .rspl_rrob_admit_validated(ar_admit_validated),
+    .rspl_rrob_admit_npkts    (ar_admit_npkts),
+    .rspl_rrob_admit_addr_lo  (ar_admit_addr_lo),
+    .rspl_rrob_admit_len      (ar_admit_len),
+    .rspl_rrob_admit_size     (ar_admit_size),
+    .rspl_rrob_admit_base_ch  (ar_admit_base_ch),
+    .rspl_rrob_admit_ch_mask  (ar_admit_ch_mask),
+    .rspl_rrob_admit_npkts_ch (ar_admit_npkts_ch),
+    .rspl_mc_req_valid  (async_mc_rd_req_valid),       // packets out, one stream per channel
+    .rspl_mc_req_rob_idx(async_mc_rd_req_rob_index),
+    .rspl_mc_req_daddr  (async_mc_rd_req_daddr),
+    .rspl_mc_req_slot   (async_mc_rd_req_slot),
+    .rspl_rrob_seg_last (ar_seg_last),
+    .rspl_rrob_seg_rob_idx (ar_seg_rob_idx),
+    .rspl_rrob_seg_head_ptr (ar_seg_head_ptr),
+    .rspl_idle          (/* unused */)
   );
 
   // read ROB
@@ -435,13 +435,13 @@ module rmc_cif #(
     rmc_cif_frptr #(.N_SLOTS (N_WDB)) u_frptr (
       // inputs
       .aclk (aclk), .aresetn (aresetn),
-      .wpkt_frp_alloc      (w_alloc[c]),
-      .wrob_frp_free_valid (wr_retire),
-      .wrob_frp_free_burst (w_rsp_npkts_ch[c]),
+      .alloc        (w_alloc[c]),
+      .free_valid   (wr_retire),
+      .free_burst   (w_rsp_npkts_ch[c]),
 
       // outputs
-      .frp_wpkt_write_in_ptr (w_write_in_ptr[c]),
-      .frp_wpkt_sram_ready   (w_sram_ready[c])
+      .write_in_ptr (w_write_in_ptr[c]),
+      .sram_ready   (w_sram_ready[c])
     );
   end
 

@@ -1,40 +1,40 @@
 // rmc_cif_r_burst_spltr_ch.sv
 // READ burst splitter - one channel engine. Instanced N_CH times by rmc_cif_r_burst_spltr,
-// one per DRAM channel (ch_id).
+// one per DRAM channel (rspl_rsplch_ch_id).
 //
-// Walks the shared queue at its own pace with its own rd_ptr. For every entry it either
-// skips it (nothing for this channel) or issues exactly e_ch_pkts packets: the lines of
+// Walks the shared queue at its own pace with its own rsplch_rspl_rd_ptr. For every entry it either
+// skips it (nothing for this channel) or issues exactly rspl_rsplch_e_ch_pkts packets: the lines of
 // that request that map to this channel, in ascending address order. It owns this channel's
 // RD-SRAM allocation pointer, so one request's slots are a contiguous ring run.
 //
 // ch_done is NOT held here - it lives in the queue (the top owns the flops). This engine
-// READS it as e_ch_done (skip vs issue) and asks the top to SET it via the set_done pulse
-// on the last packet. The top does queue[rd_ptr].ch_done[ch_id] <= 1; next reader (head-pop
-// or a future pass) sees it. So the loop e_ch_done <- set_done runs through the queue flop.
+// READS it as rspl_rsplch_e_ch_done (skip vs issue) and asks the top to SET it via the rsplch_rspl_set_done pulse
+// on the last packet. The top does queue[rsplch_rspl_rd_ptr].ch_done[rspl_rsplch_ch_id] <= 1; next reader (head-pop
+// or a future pass) sees it. So the loop rspl_rsplch_e_ch_done <- rsplch_rspl_set_done runs through the queue flop.
 //
-// PER ENTRY (entry at rd_ptr)
-//   entry_valid = 0   : queue caught up, wait
-//   e_ch_done   = 1   : SKIP, rd_ptr++ this cycle, never gated by pkt_ready/dbuf (head-pop
+// PER ENTRY (entry at rsplch_rspl_rd_ptr)
+//   rspl_rsplch_entry_valid = 0   : queue caught up, wait
+//   rspl_rsplch_e_ch_done   = 1   : SKIP, rsplch_rspl_rd_ptr++ this cycle, never gated by rspl_rsplch_pkt_ready/dbuf (head-pop
 //                       safety relies on skip advancing at 1/cycle unconditionally)
-//   e_ch_done   = 0   : ISSUE e_ch_pkts packets (>= 1), then set_done + rd_ptr++
+//   rspl_rsplch_e_ch_done   = 0   : ISSUE rspl_rsplch_e_ch_pkts packets (>= 1), then rsplch_rspl_set_done + rsplch_rspl_rd_ptr++
 //
 // LINE SELECT (which lines are mine)
-//   L0 = e_base[5:0] (line index in the 4KB page); page base = e_base[LINE_W-1:6].
+//   L0 = rspl_rsplch_e_base[5:0] (line index in the 4KB page); page base = rspl_rsplch_e_base[LINE_W-1:6].
 //   For each page line i in 0..63: byte address = {page base, i, 6'b0}; its channel comes
 //   from rmc_cfg_pkg::line_channel (the exact decode precompute uses - same function, so the
-//   count and the mask can never disagree). mine[i] = (i >= L0) & (channel(i) == ch_id).
-//   Lines inside the request are the lowest lines >= L0, so the first e_ch_pkts set bits of
+//   count and the mask can never disagree). mine[i] = (i >= L0) & (channel(i) == rspl_rsplch_ch_id).
+//   Lines inside the request are the lowest lines >= L0, so the first rspl_rsplch_e_ch_pkts set bits of
 //   mine are exactly this channel's lines of this request; L_last is not needed.
-//   The selected line's byte address goes through rmc_cif_addrmap for pkt_daddr.
+//   The selected line's byte address goes through rmc_cif_addrmap for rsplch_rspl_pkt_daddr.
 //
 // ISSUE / HANDSHAKE
-//   owes      = entry_valid & ~e_ch_done
-//   pkt_valid = owes & slot_ready              (valid never depends on pkt_ready)
-//   fire      = pkt_valid & pkt_ready
+//   owes      = rspl_rsplch_entry_valid & ~rspl_rsplch_e_ch_done
+//   rsplch_rspl_pkt_valid = owes & slot_ready              (valid never depends on rspl_rsplch_pkt_ready)
+//   fire      = rsplch_rspl_pkt_valid & rspl_rsplch_pkt_ready
 //   on fire   : dbuf_ptr++ (ring), clear the issued mine bit, m++
-//   first fire (m==0)            : head_ptr_we, head_ptr = this slot (dbuf_ptr)
-//   last  fire (m==e_ch_pkts-1)  : set_done, rd_ptr++ and m<=0 same cycle (no bubble)
-//   e_ch_pkts==1                 : first and last are the same fire
+//   first fire (m==0)            : rsplch_rspl_head_ptr_we, rsplch_rspl_head_ptr = this slot (dbuf_ptr)
+//   last  fire (m==rspl_rsplch_e_ch_pkts-1)  : rsplch_rspl_set_done, rsplch_rspl_rd_ptr++ and m<=0 same cycle (no bubble)
+//   rspl_rsplch_e_ch_pkts==1                 : first and last are the same fire
 //   dbuf/FIFO not ready mid-request -> pause, resume on the same entry (mine held)
 
 import rmc_cfg_pkg::*;
@@ -56,41 +56,41 @@ module rmc_cif_r_burst_spltr_ch #(
   localparam int LINE_W     = AXI_AW - LINE_LSB,                        // line number width
   localparam int QIDX_W     = (QUEUE_DEPTH > 1) ? $clog2(QUEUE_DEPTH) : 1, // queue index width
   localparam int QPTR_W     = QIDX_W + 1,                               // queue ptr = index + wrap
-  localparam int NCH_LOG_W  = $clog2(CH_W + 1),                         // cfg_n_ch_log2 width
+  localparam int NCH_LOG_W  = $clog2(CH_W + 1),                         // csr_rsplch_n_ch_log2 width
   localparam int LN_W       = (PG_LINES > 1) ? $clog2(PG_LINES) : 1     // line-in-page index (6)
 )(
   input  logic                           aclk,              // clock
   input  logic                           aresetn,           // async reset, active low
 
-  input  logic [CH_W-1:0]                ch_id,             // channel this engine serves
+  input  logic [CH_W-1:0]                rspl_rsplch_ch_id,             // channel this engine serves
 
   // config (boot-time CSR, same values as the top)
-  input  logic [DEC_W-1:0][MAP_SEL_W-1:0] addr_map,         // CH bit positions + line -> daddr
-  input  logic [NCH_LOG_W-1:0]           cfg_n_ch_log2,     // active channels = 2^this
+  input  logic [DEC_W-1:0][MAP_SEL_W-1:0] csr_rsplch_addr_map,         // CH bit positions + line -> daddr
+  input  logic [NCH_LOG_W-1:0]           csr_rsplch_n_ch_log2,     // active channels = 2^this
 
-  // shared queue, entry at this engine's rd_ptr
-  output logic [QPTR_W-1:0]              rd_ptr,            // this engine's ring read pointer
-  input  logic                           entry_valid,       // rd_ptr != alloc_ptr
-  input  logic [LINE_W-1:0]              e_base,            // first line number of the request
-  input  logic [CNT_W-1:0]               e_ch_pkts,         // packets for this channel (>=1 if owed)
-  input  logic [ROB_IDX_W-1:0]           e_rob_idx,         // request's ROB slot
-  input  logic                           e_ch_done,         // entry's ch_done[ch_id] (queue read)
-  output logic                           set_done,          // set ch_done[ch_id] at rd_ptr (last fire)
-  output logic                           head_ptr_we,       // write head_ptr[ch_id] at rd_ptr (first fire)
-  output logic [SLOT_W-1:0]              head_ptr,          // first RD-SRAM slot of this request
+  // shared queue, entry at this engine's rsplch_rspl_rd_ptr
+  output logic [QPTR_W-1:0]              rsplch_rspl_rd_ptr,            // this engine's ring read pointer
+  input  logic                           rspl_rsplch_entry_valid,       // rsplch_rspl_rd_ptr != alloc_ptr
+  input  logic [LINE_W-1:0]              rspl_rsplch_e_base,            // first line number of the request
+  input  logic [CNT_W-1:0]               rspl_rsplch_e_ch_pkts,         // packets for this channel (>=1 if owed)
+  input  logic [ROB_IDX_W-1:0]           rspl_rsplch_e_rob_idx,         // request's ROB slot
+  input  logic                           rspl_rsplch_e_ch_done,         // entry's ch_done[rspl_rsplch_ch_id] (queue read)
+  output logic                           rsplch_rspl_set_done,          // set ch_done[rspl_rsplch_ch_id] at rsplch_rspl_rd_ptr (last fire)
+  output logic                           rsplch_rspl_head_ptr_we,       // write rsplch_rspl_head_ptr[rspl_rsplch_ch_id] at rsplch_rspl_rd_ptr (first fire)
+  output logic [SLOT_W-1:0]              rsplch_rspl_head_ptr,          // first RD-SRAM slot of this request
 
   // packet out -> this channel's command FIFO
-  output logic                           pkt_valid,         // packet offered
-  input  logic                           pkt_ready,         // command FIFO accepts
-  output logic [ROB_IDX_W-1:0]           pkt_rob_idx,       // completion tag
-  output logic [DADDR_W-1:0]             pkt_daddr,         // DRAM coords of the line
-  output logic [SLOT_W-1:0]              pkt_dbuf_adr,      // RD-SRAM slot (= frptr write pointer)
+  output logic                           rsplch_rspl_pkt_valid,         // packet offered
+  input  logic                           rspl_rsplch_pkt_ready,         // command FIFO accepts
+  output logic [ROB_IDX_W-1:0]           rsplch_rspl_pkt_rob_idx,       // completion tag
+  output logic [DADDR_W-1:0]             rsplch_rspl_pkt_daddr,         // DRAM coords of the line
+  output logic [SLOT_W-1:0]              rsplch_rspl_pkt_dbuf_adr,      // RD-SRAM slot (= frptr write pointer)
 
   // RD-SRAM slot free: r_resp retires a request and releases this channel's run
-  input  logic                           free_valid,
-  input  logic [CNT_W-1:0]               free_burst,
+  input  logic                           rspl_rsplch_free_valid,
+  input  logic [CNT_W-1:0]               rspl_rsplch_free_burst,
 
-  output logic                           idle               // not holding an unfinished entry
+  output logic                           rsplch_rspl_idle               // not holding an unfinished entry
 );
 
   // STATE
@@ -99,7 +99,7 @@ module rmc_cif_r_burst_spltr_ch #(
   logic [PG_LINES-1:0]   mine_reg;   // remaining lines for this channel (cleared as they fire)
   logic [QPTR_W-1:0]     rd_ptr_q;
 
-  assign rd_ptr = rd_ptr_q;
+  assign rsplch_rspl_rd_ptr = rd_ptr_q;
 
   // this channel's RD-SRAM slot ring: the alloc pointer (where the MC writes returned data /
   // the slot this packet carries) advances on each fire; a request's run frees at r_resp
@@ -111,8 +111,8 @@ module rmc_cif_r_burst_spltr_ch #(
     // inputs
     .aclk, .aresetn,
     .alloc        (fire),
-    .free_valid   (free_valid),
-    .free_burst   (free_burst),
+    .free_valid   (rspl_rsplch_free_valid),
+    .free_burst   (rspl_rsplch_free_burst),
 
     // outputs
     .write_in_ptr (dbuf_ptr),
@@ -125,20 +125,20 @@ module rmc_cif_r_burst_spltr_ch #(
     for (int j = PG_LINES-1; j >= 0; j--) if (v[j]) ffs = LN_W'(j);
   endfunction
 
-  // Byte address of page line i for this request: page base from e_base, i in [11:6], 0 low.
+  // Byte address of page line i for this request: page base from rspl_rsplch_e_base, i in [11:6], 0 low.
   function automatic logic [AXI_AW-1:0] line_byte(input logic [LN_W-1:0] i);
-    line_byte = {e_base[LINE_W-1:LN_W], i, {LINE_LSB{1'b0}}};
+    line_byte = {rspl_rsplch_e_base[LINE_W-1:LN_W], i, {LINE_LSB{1'b0}}};
   endfunction
 
-  // mine[] for the entry currently at rd_ptr (combinational). Used directly on the first
+  // mine[] for the entry currently at rsplch_rspl_rd_ptr (combinational). Used directly on the first
   // packet (before active) and then latched + cleared in mine_reg.
   logic [5:0]          L0;
   logic [PG_LINES-1:0] mine_comb, mine_cur;
-  assign L0 = e_base[LN_W-1:0];
+  assign L0 = rspl_rsplch_e_base[LN_W-1:0];
   always_comb
     for (int i = 0; i < PG_LINES; i++)
       mine_comb[i] = (LN_W'(i) >= L0)
-                   & (rmc_cfg_pkg::line_channel(line_byte(LN_W'(i)), addr_map, cfg_n_ch_log2) == ch_id);
+                   & (rmc_cfg_pkg::line_channel(line_byte(LN_W'(i)), csr_rsplch_addr_map, csr_rsplch_n_ch_log2) == rspl_rsplch_ch_id);
   assign mine_cur = active ? mine_reg : mine_comb;
 
   logic [LN_W-1:0] sel_i;
@@ -146,13 +146,13 @@ module rmc_cif_r_burst_spltr_ch #(
 
   // issue control (owes/fire/... declared above, before the frptr instance uses fire)
   logic [CNT_W-1:0] m_eff;
-  assign owes      = entry_valid & ~e_ch_done;
+  assign owes      = rspl_rsplch_entry_valid & ~rspl_rsplch_e_ch_done;
   assign first     = ~active;                       // m == 0
   assign m_eff     = active ? m : '0;
-  assign pkt_valid = owes & slot_ready;
-  assign fire      = pkt_valid & pkt_ready;
-  assign last      = owes & (m_eff == e_ch_pkts - CNT_W'(1));
-  assign skip      = entry_valid & e_ch_done & ~active;
+  assign rsplch_rspl_pkt_valid = owes & slot_ready;
+  assign fire      = rsplch_rspl_pkt_valid & rspl_rsplch_pkt_ready;
+  assign last      = owes & (m_eff == rspl_rsplch_e_ch_pkts - CNT_W'(1));
+  assign skip      = rspl_rsplch_entry_valid & rspl_rsplch_e_ch_done & ~active;
 
   // selected line -> DRAM coords (same decode table as line_channel, so routing and
   // addressing stay consistent)
@@ -161,21 +161,21 @@ module rmc_cif_r_burst_spltr_ch #(
   rmc_cif_addrmap #(.AXI_AW(AXI_AW), .DADDR_W(DADDR_W)) u_map (
     // inputs
     .sys_addr (line_byte(sel_i)),
-    .addr_map (addr_map),
+    .addr_map (csr_rsplch_addr_map),
 
     // outputs
-    .daddr    (pkt_daddr),
+    .daddr    (rsplch_rspl_pkt_daddr),
     .ch       (daddr_ch_unused),
     .offset   (daddr_off_unused)
   );
 
   // outputs
-  assign head_ptr_we = fire & first;
-  assign head_ptr    = dbuf_ptr;
-  assign set_done    = fire & last;
-  assign pkt_rob_idx = e_rob_idx;
-  assign pkt_dbuf_adr = dbuf_ptr;
-  assign idle        = ~active & ~entry_valid;
+  assign rsplch_rspl_head_ptr_we = fire & first;
+  assign rsplch_rspl_head_ptr    = dbuf_ptr;
+  assign rsplch_rspl_set_done    = fire & last;
+  assign rsplch_rspl_pkt_rob_idx = rspl_rsplch_e_rob_idx;
+  assign rsplch_rspl_pkt_dbuf_adr = dbuf_ptr;
+  assign rsplch_rspl_idle        = ~active & ~rspl_rsplch_entry_valid;
 
   always_ff @(posedge aclk or negedge aresetn) begin
     if (!aresetn) begin

@@ -61,19 +61,19 @@ module rmc_cif_r_burst_spltr_tb;
                           .AXI_IDW(AXI_IDW), .N_SLOTS(N_SLOTS), .QUEUE_DEPTH(QUEUE_DEPTH)) dut (
     // inputs
     .aclk(clk), .aresetn(rst_n),
-    .addr_map(addr_map), .cfg_n_ch_log2(cfg_n_ch_log2),
-    .ar_valid(ar_valid), .ar_id(ar_id), .ar_addr(ar_addr), .ar_len(ar_len), .ar_size(ar_size),
-    .ar_validated(ar_validated),
-    .rob_free(rob_free), .rob_idx(rob_idx),
-    .pkt_ready(pkt_ready), .free_valid(free_valid), .free_burst(free_burst),
+    .csr_rspl_addr_map(addr_map), .csr_rspl_n_ch_log2(cfg_n_ch_log2),
+    .axi_rspl_valid(ar_valid), .axi_rspl_id(ar_id), .axi_rspl_addr(ar_addr), .axi_rspl_len(ar_len), .axi_rspl_size(ar_size),
+    .val_rspl_validated(ar_validated),
+    .rrob_rspl_admit_ready(rob_free), .rrob_rspl_rob_idx(rob_idx),
+    .mc_rspl_req_ready(pkt_ready), .rrsp_rspl_free_valid(free_valid), .rrob_rspl_free_burst(free_burst),
     // outputs
-    .ar_ready(ar_ready),
-    .admit_valid(admit_valid), .admit_id(admit_id), .admit_validated(admit_validated),
-    .admit_npkts(admit_npkts), .admit_addr_lo(admit_addr_lo), .admit_len(admit_len),
-    .admit_size(admit_size), .admit_base_ch(admit_base_ch), .admit_ch_mask(admit_ch_mask),
-    .admit_npkts_ch(admit_npkts_ch),
-    .pkt_valid(pkt_valid), .pkt_rob_idx(pkt_rob_idx), .pkt_daddr(pkt_daddr), .pkt_dbuf_adr(pkt_dbuf_adr),
-    .seg_last(seg_last), .seg_rob_idx(seg_rob_idx), .seg_head_ptr(seg_head_ptr), .idle(idle)
+    .rspl_axi_ready(ar_ready),
+    .rspl_rrob_admit_valid(admit_valid), .rspl_rrob_admit_id(admit_id), .rspl_rrob_admit_validated(admit_validated),
+    .rspl_rrob_admit_npkts(admit_npkts), .rspl_rrob_admit_addr_lo(admit_addr_lo), .rspl_rrob_admit_len(admit_len),
+    .rspl_rrob_admit_size(admit_size), .rspl_rrob_admit_base_ch(admit_base_ch), .rspl_rrob_admit_ch_mask(admit_ch_mask),
+    .rspl_rrob_admit_npkts_ch(admit_npkts_ch),
+    .rspl_mc_req_valid(pkt_valid), .rspl_mc_req_rob_idx(pkt_rob_idx), .rspl_mc_req_daddr(pkt_daddr), .rspl_mc_req_slot(pkt_dbuf_adr),
+    .rspl_rrob_seg_last(seg_last), .rspl_rrob_seg_rob_idx(seg_rob_idx), .rspl_rrob_seg_head_ptr(seg_head_ptr), .rspl_idle(idle)
   );
 
   // reference decode: a line byte address -> daddr / channel
