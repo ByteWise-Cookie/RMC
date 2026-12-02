@@ -71,9 +71,9 @@ module rmc_mc_rank_d_abr
 
   // per-class round-robin across ranks: one winner rank per class. grant_taken is qualified to the
   // class that actually issues this cycle (iss_* below), so aging only advances on a served path.
-  logic              cas_any, act_any, pre_any;
-  logic [RANK_W-1:0] cas_rank, act_rank, pre_rank;
-  logic              iss_cas, iss_act, iss_pre, accept;
+  logic              cas_any, act_any, pre_any, maint_any;
+  logic [RANK_W-1:0] cas_rank, act_rank, pre_rank, maint_rank;
+  logic              iss_cas, iss_act, iss_pre, iss_maint, accept;
 
   wire [N_RANKS-1:0] pre_valid = rank_dabr_pre0_valid | rank_dabr_pre1_valid;
 
@@ -95,12 +95,18 @@ module rmc_mc_rank_d_abr
     // outputs
     .grant_valid(pre_any), .grant_oh(), .grant_idx(pre_rank)
   );
+  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_maint_rr (
+    // inputs
+    .mclk(mclk), .mreset(mreset), .ready_vector(rank_dabr_maint_req), .prio('0), .grant_taken(iss_maint & accept),
+    // outputs
+    .grant_valid(maint_any), .grant_oh(), .grant_idx(maint_rank)
+  );
 
   wire dq_free = 1'b1;   // TODO: cross-rank shared-DQ occupancy tracker
 
-  // candidate pool in priority order: 0 = CAS, 1 = ACT, 2 = PRE. (maint is the true top priority
-  // but is TODO - it would be index -1 here and, being rank_exclusive, would issue solo.)
-  localparam int NCAND = 3;
+  // candidate pool in priority order: 0 = maint (REFab, rank-exclusive -> solo), 1 = CAS, 2 = ACT,
+  // 3 = PRE. The rank-exclusive attribute on REFab makes the packer issue it alone (no co-issue).
+  localparam int NCAND = 4;
   logic                   cvld [NCAND];
   cmd_e                   cknd [NCAND];
   logic [RANK_W-1:0]      crnk [NCAND];
@@ -110,19 +116,23 @@ module rmc_mc_rank_d_abr
   cmd_attr_t              catt [NCAND];
 
   always_comb begin
+    // maint (all-bank refresh, rank-exclusive -> issues solo, top priority)
+    cvld[0] = maint_any;
+    cknd[0] = CMD_REFAB;
+    crnk[0] = maint_rank;  cbnk[0] = '0;  crow[0] = '0;  ccol[0] = '0;
     // CAS
-    cvld[0] = cas_any & dq_free;
-    cknd[0] = rank_dabr_cas_is_wr[cas_rank] ? CMD_WR : CMD_RD;
-    crnk[0] = cas_rank;  cbnk[0] = rank_dabr_cas_bank[cas_rank];  crow[0] = '0;  ccol[0] = rank_dabr_cas_col[cas_rank];
+    cvld[1] = cas_any & dq_free;
+    cknd[1] = rank_dabr_cas_is_wr[cas_rank] ? CMD_WR : CMD_RD;
+    crnk[1] = cas_rank;  cbnk[1] = rank_dabr_cas_bank[cas_rank];  crow[1] = '0;  ccol[1] = rank_dabr_cas_col[cas_rank];
     // ACT
-    cvld[1] = act_any;
-    cknd[1] = CMD_ACT;
-    crnk[1] = act_rank;  cbnk[1] = rank_dabr_act_bank[act_rank];  crow[1] = rank_dabr_act_row[act_rank];  ccol[1] = '0;
+    cvld[2] = act_any;
+    cknd[2] = CMD_ACT;
+    crnk[2] = act_rank;  cbnk[2] = rank_dabr_act_bank[act_rank];  crow[2] = rank_dabr_act_row[act_rank];  ccol[2] = '0;
     // PRE (prefer lane 0)
-    cvld[2] = pre_any;
-    cknd[2] = CMD_PRE;
-    crnk[2] = pre_rank;  cbnk[2] = rank_dabr_pre0_valid[pre_rank] ? rank_dabr_pre0_bank[pre_rank] : rank_dabr_pre1_bank[pre_rank];
-    crow[2] = '0;  ccol[2] = '0;
+    cvld[3] = pre_any;
+    cknd[3] = CMD_PRE;
+    crnk[3] = pre_rank;  cbnk[3] = rank_dabr_pre0_valid[pre_rank] ? rank_dabr_pre0_bank[pre_rank] : rank_dabr_pre1_bank[pre_rank];
+    crow[3] = '0;  ccol[3] = '0;
     for (int i = 0; i < NCAND; i++) catt[i] = cmd_attr(DDR_GEN, cknd[i]);
   end
 
@@ -132,7 +142,7 @@ module rmc_mc_rank_d_abr
     dabr_phsr_vld0 = 1'b0; dabr_phsr_len0 = 2'd1; dabr_phsr_kind0 = CMD_NOP; dabr_phsr_rank0 = '0; dabr_phsr_bank0 = '0; dabr_phsr_row0 = '0; dabr_phsr_col0 = '0;
     dabr_phsr_vld1 = 1'b0; dabr_phsr_len1 = 2'd1; dabr_phsr_kind1 = CMD_NOP; dabr_phsr_rank1 = '0; dabr_phsr_bank1 = '0; dabr_phsr_row1 = '0; dabr_phsr_col1 = '0;
     dabr_rank_grant_act = '0;  dabr_rank_grant_cas = '0;  dabr_rank_grant_pre = '0;  dabr_rank_grant_maint = '0;
-    iss_cas = 1'b0;  iss_act = 1'b0;  iss_pre = 1'b0;
+    iss_cas = 1'b0;  iss_act = 1'b0;  iss_pre = 1'b0;  iss_maint = 1'b0;
     accept = 1'b0;   budget = 0;      slots_left = 0;
 
     // slot 0: highest-priority valid candidate (it always issues; a 2-phase command simply straddles
@@ -169,9 +179,10 @@ module rmc_mc_rank_d_abr
     if (accept) begin
       for (int s = 0; s < 2; s++) begin
         automatic int ci = (s == 0) ? c0 : c1;
-        if (ci == 0) begin dabr_rank_grant_cas[crnk[0]] = 1'b1;  iss_cas = 1'b1; end
-        if (ci == 1) begin dabr_rank_grant_act[crnk[1]] = 1'b1;  iss_act = 1'b1; end
-        if (ci == 2) begin dabr_rank_grant_pre[crnk[2]] = 1'b1;  iss_pre = 1'b1; end
+        if (ci == 0) begin dabr_rank_grant_maint[crnk[0]] = 1'b1;  iss_maint = 1'b1; end
+        if (ci == 1) begin dabr_rank_grant_cas[crnk[1]]   = 1'b1;  iss_cas   = 1'b1; end
+        if (ci == 2) begin dabr_rank_grant_act[crnk[2]]   = 1'b1;  iss_act   = 1'b1; end
+        if (ci == 3) begin dabr_rank_grant_pre[crnk[3]]   = 1'b1;  iss_pre   = 1'b1; end
       end
     end
   end
