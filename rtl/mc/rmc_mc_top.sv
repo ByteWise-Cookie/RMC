@@ -407,11 +407,11 @@ module rmc_mc_top #(
           // inputs
           .mclk(mclk), .mreset(mreset), .gc(gc),
           .t_rrd_l(TIMER_W'(tmg[g].t_rrd_l)), .t_ccd_l(TIMER_W'(tmg[g].t_ccd_l)),
-          .grant_act_bg(|grant_act[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
-          .grant_cas_bg(|grant_cas[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
+          .arb_bgsb_grant_act(|grant_act[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
+          .arb_bgsb_grant_cas(|grant_cas[bg*N_BANK_PER_BG +: N_BANK_PER_BG]),
 
           // outputs
-          .can_act_bg(can_act_bg[bg]), .can_cas_bg(can_cas_bg[bg])
+          .bgsb_bank_can_act(can_act_bg[bg]), .bgsb_bank_can_cas(can_cas_bg[bg])
         );
       end
 
@@ -422,14 +422,14 @@ module rmc_mc_top #(
         .t_rrd_s(TIMER_W'(tmg[g].t_rrd_s)), .t_ccd_s(TIMER_W'(tmg[g].t_ccd_s)),
         .t_faw(TIMER_W'(tmg[g].t_faw)), .t_wtr(TIMER_W'(tmg[g].t_wtr_l)),
         .t_rtw(TIMER_W'(tmg[g].t_rtw)), .t_rfc(RFC_W'(tmg[g].t_rfc1)),
-        .grant_act_rank(|grant_act),
-        .grant_rd_rank (grant_cas_any & ~bank_out_op[cas_bank]),
-        .grant_wr_rank (grant_cas_any &  bank_out_op[cas_bank]),
-        .grant_ref_rank(|grant_maint),
+        .arb_rsb_grant_act(|grant_act),
+        .arb_rsb_grant_rd (grant_cas_any & ~bank_out_op[cas_bank]),
+        .arb_rsb_grant_wr (grant_cas_any &  bank_out_op[cas_bank]),
+        .arb_rsb_grant_ref(|grant_maint),
 
         // outputs
-        .can_act_rank(can_act_rank), .can_cas_rank(can_cas_rank),
-        .can_rd_rank (can_rd_rank),  .can_wr_rank (can_wr_rank)
+        .rsb_bank_can_act(can_act_rank), .rsb_bank_can_cas(can_cas_rank),
+        .rsb_bank_can_rd (can_rd_rank),  .rsb_bank_can_wr (can_wr_rank)
       );
 
       // maintenance engine: periodic all-bank refresh

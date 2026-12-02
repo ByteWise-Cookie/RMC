@@ -26,9 +26,9 @@ module rmc_mc_bg_sb_tb;
     // inputs
     .mclk(clk), .mreset(rst_n), .gc(gc),
     .t_rrd_l(t_rrd_l), .t_ccd_l(t_ccd_l),
-    .grant_act_bg(grant_act_bg), .grant_cas_bg(grant_cas_bg),
+    .arb_bgsb_grant_act(grant_act_bg), .arb_bgsb_grant_cas(grant_cas_bg),
     // outputs
-    .can_act_bg(can_act_bg), .can_cas_bg(can_cas_bg)
+    .bgsb_bank_can_act(can_act_bg), .bgsb_bank_can_cas(can_cas_bg)
   );
 
   logic [GC_W-1:0] ga;

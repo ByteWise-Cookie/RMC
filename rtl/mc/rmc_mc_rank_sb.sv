@@ -17,13 +17,13 @@
 // holds each recent ACT's gc+tFAW deadline; the next ACT overwrites the oldest slot, so that slot IS
 // the 4-ago ACT and the window is clear once gc reaches its deadline.
 //
-//   can_act_rank = gc_ge(gc, next_act_s) & faw_ok     (tRRD_S & tFAW & refresh)
-//   can_cas_rank = gc_ge(gc, next_cas_s)              (tCCD_S & refresh)
-//   can_rd_rank  = gc_ge(gc, next_rd)                 (tWTR: reads legal after a write)
-//   can_wr_rank  = gc_ge(gc, next_wr)                 (tRTW: writes legal after a read)
+//   rsb_bank_can_act = gc_ge(gc, next_act_s) & faw_ok     (tRRD_S & tFAW & refresh)
+//   rsb_bank_can_cas = gc_ge(gc, next_cas_s)              (tCCD_S & refresh)
+//   rsb_bank_can_rd  = gc_ge(gc, next_rd)                 (tWTR: reads legal after a write)
+//   rsb_bank_can_wr  = gc_ge(gc, next_wr)                 (tRTW: writes legal after a read)
 // The gate at the top ANDs these with the per-bank and bank-group can_* upstream of the L1 arb; it
-// also splits CAS by direction (a read CAS needs can_cas_rank & can_rd_rank, a write needs
-// can_cas_rank & can_wr_rank) using the bank's head op - that split lives in the gate, not here.
+// also splits CAS by direction (a read CAS needs rsb_bank_can_cas & rsb_bank_can_rd, a write needs
+// rsb_bank_can_cas & rsb_bank_can_wr) using the bank's head op - that split lives in the gate, not here.
 
 module rmc_mc_rank_sb #(
   parameter int GC_W    = 20,               // global cycle counter width (spec)
@@ -46,16 +46,16 @@ module rmc_mc_rank_sb #(
   input  logic [RFC_W-1:0]    t_rfc,        // refresh cycle (whole-rank stall)
 
   // command events seen by the rank (the arb grants to any bank this cycle)
-  input  logic                grant_act_rank,
-  input  logic                grant_rd_rank,   // granted CAS that is a read
-  input  logic                grant_wr_rank,   // granted CAS that is a write
-  input  logic                grant_ref_rank,  // refresh issued to the rank
+  input  logic                arb_rsb_grant_act,
+  input  logic                arb_rsb_grant_rd,   // granted CAS that is a read
+  input  logic                arb_rsb_grant_wr,   // granted CAS that is a write
+  input  logic                arb_rsb_grant_ref,  // refresh issued to the rank
 
   // legality contribution for the rank
-  output logic                can_act_rank,
-  output logic                can_cas_rank,
-  output logic                can_rd_rank,
-  output logic                can_wr_rank
+  output logic                rsb_bank_can_act,
+  output logic                rsb_bank_can_cas,
+  output logic                rsb_bank_can_rd,
+  output logic                rsb_bank_can_wr
 );
 
   localparam int FAW_PTR_W = (FAW_N > 1) ? $clog2(FAW_N) : 1;
@@ -84,7 +84,7 @@ module rmc_mc_rank_sb #(
   logic [GC_W-1:0]      faw_ring [FAW_N];
   logic [FAW_PTR_W-1:0] faw_ptr;
 
-  wire any_cas = grant_rd_rank | grant_wr_rank;
+  wire any_cas = arb_rsb_grant_rd | arb_rsb_grant_wr;
 
   always_ff @(posedge mclk or negedge mreset) begin
     if (!mreset) begin
@@ -96,7 +96,7 @@ module rmc_mc_rank_sb #(
       for (int i = 0; i < FAW_N; i++) faw_ring[i] <= '0;
     end else begin
       // ACT: short row spacing + log into the FAW ring (overwrite the oldest slot, advance)
-      if (grant_act_rank) begin
+      if (arb_rsb_grant_act) begin
         next_act_s        <= dmax(d_rrd_s, next_act_s);
         faw_ring[faw_ptr] <= d_faw;
         faw_ptr           <= (int'(faw_ptr) == FAW_N-1) ? '0 : faw_ptr + 1'b1;
@@ -104,10 +104,10 @@ module rmc_mc_rank_sb #(
       // CAS (either direction): short column spacing
       if (any_cas)        next_cas_s <= dmax(d_ccd_s, next_cas_s);
       // bus turnaround: a read defers the next write (tRTW), a write defers the next read (tWTR)
-      if (grant_rd_rank)  next_wr    <= dmax(d_rtw, next_wr);
-      if (grant_wr_rank)  next_rd    <= dmax(d_wtr, next_rd);
+      if (arb_rsb_grant_rd)  next_wr    <= dmax(d_rtw, next_wr);
+      if (arb_rsb_grant_wr)  next_rd    <= dmax(d_wtr, next_rd);
       // refresh stalls the whole rank for tRFC (push both command deadlines out)
-      if (grant_ref_rank) begin
+      if (arb_rsb_grant_ref) begin
         next_act_s <= dmax(d_rfc, next_act_s);
         next_cas_s <= dmax(d_rfc, next_cas_s);
       end
@@ -117,9 +117,9 @@ module rmc_mc_rank_sb #(
   // FAW gate: the slot about to be overwritten holds the 4-ago ACT's deadline
   wire faw_ok = gc_ge(gc, faw_ring[faw_ptr]);
 
-  assign can_act_rank = gc_ge(gc, next_act_s) & faw_ok;
-  assign can_cas_rank = gc_ge(gc, next_cas_s);
-  assign can_rd_rank  = gc_ge(gc, next_rd);
-  assign can_wr_rank  = gc_ge(gc, next_wr);
+  assign rsb_bank_can_act = gc_ge(gc, next_act_s) & faw_ok;
+  assign rsb_bank_can_cas = gc_ge(gc, next_cas_s);
+  assign rsb_bank_can_rd  = gc_ge(gc, next_rd);
+  assign rsb_bank_can_wr  = gc_ge(gc, next_wr);
 
 endmodule : rmc_mc_rank_sb

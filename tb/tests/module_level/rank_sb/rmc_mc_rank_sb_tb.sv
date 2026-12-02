@@ -29,11 +29,11 @@ module rmc_mc_rank_sb_tb;
     // inputs
     .mclk(clk), .mreset(rst_n), .gc(gc),
     .t_rrd_s(t_rrd_s), .t_ccd_s(t_ccd_s), .t_faw(t_faw), .t_wtr(t_wtr), .t_rtw(t_rtw), .t_rfc(t_rfc),
-    .grant_act_rank(grant_act_rank), .grant_rd_rank(grant_rd_rank),
-    .grant_wr_rank(grant_wr_rank), .grant_ref_rank(grant_ref_rank),
+    .arb_rsb_grant_act(grant_act_rank), .arb_rsb_grant_rd(grant_rd_rank),
+    .arb_rsb_grant_wr(grant_wr_rank), .arb_rsb_grant_ref(grant_ref_rank),
     // outputs
-    .can_act_rank(can_act_rank), .can_cas_rank(can_cas_rank),
-    .can_rd_rank(can_rd_rank), .can_wr_rank(can_wr_rank)
+    .rsb_bank_can_act(can_act_rank), .rsb_bank_can_cas(can_cas_rank),
+    .rsb_bank_can_rd(can_rd_rank), .rsb_bank_can_wr(can_wr_rank)
   );
 
   logic [GC_W-1:0] ga;
