@@ -35,7 +35,7 @@ module rmc_cif_w_burst_spltr #(
   input  logic                   awbuf_wspl_valid,
   output logic                   wspl_awbuf_ready,
   input  logic [AXI_IDW-1:0]     awbuf_wspl_id,
-  input  logic [7:0]             awbuf_wspl_len,
+  input  logic [AXI_LEN_W-1:0]             awbuf_wspl_len,
   input  logic [2:0]             awbuf_wspl_size,
   input  logic [AXI_AW-1:0]      awbuf_wspl_addr,
   input  logic [1:0]             awbuf_wspl_err,            // 00 ok / 10 SLVERR / 11 DECERR

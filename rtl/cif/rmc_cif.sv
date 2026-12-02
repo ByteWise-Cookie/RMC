@@ -38,7 +38,7 @@ module rmc_cif #(
   // AW
   input  logic [AXI_IDW-1:0]     awid,
   input  logic [AXI_AW-1:0]      awaddr,
-  input  logic [7:0]             awlen, // parameter
+  input  logic [AXI_LEN_W-1:0]             awlen, // parameter
   input  logic [2:0]             awsize,
   input  logic [1:0]             awburst,
   input  logic                   awvalid,
@@ -57,7 +57,7 @@ module rmc_cif #(
   // AR
   input  logic [AXI_IDW-1:0]     arid,
   input  logic [AXI_AW-1:0]      araddr,
-  input  logic [7:0]             arlen,// param
+  input  logic [AXI_LEN_W-1:0]             arlen,// param
   input  logic [2:0]             arsize,
   input  logic [1:0]             arburst,
   input  logic                   arvalid,
@@ -170,7 +170,7 @@ module rmc_cif #(
   logic [N_CH-1:0][CNT_W-1:0]      rsp_npkts_ch;    // per-channel run to free at retire
   logic [CH_W-1:0]                 rsp_base_ch;
   logic [PAGE_LSB-1:0]             rsp_addr_lo;
-  logic [7:0]                      rsp_len;
+  logic [AXI_LEN_W-1:0]                      rsp_len;
   logic [2:0]                      rsp_size;
 
   wire rd_retire = rsp_valid & rsp_ready;            // last beat accepted -> free the RD-SRAM run
@@ -232,7 +232,7 @@ module rmc_cif #(
     .rspl_rrob_admit_npkts    (ar_admit_npkts),
     .rspl_rrob_admit_npkts_ch (ar_admit_npkts_ch),
     .rspl_rrob_admit_addr_lo  (ar_admit_addr_lo),
-    .rspl_rrob_admit_len      (8'(ar_admit_len)),
+    .rspl_rrob_admit_len      (ar_admit_len),
     .rspl_rrob_admit_size     (3'(ar_admit_size)),
     .rspl_rrob_admit_base_ch  (ar_admit_base_ch),
     .rspl_rrob_admit_valid    (ar_admit_valid),
@@ -289,7 +289,7 @@ module rmc_cif #(
   logic                aw_buf_valid, aw_buf_pop, aw_buf_full;
   logic [AXI_IDW-1:0]  aw_buf_id;
   logic [AXI_AW-1:0]   aw_buf_addr;
-  logic [7:0]          aw_buf_len;
+  logic [AXI_LEN_W-1:0]          aw_buf_len;
   logic [2:0]          aw_buf_size;
   logic [1:0]          aw_buf_err;
   assign awready = ~aw_buf_full;

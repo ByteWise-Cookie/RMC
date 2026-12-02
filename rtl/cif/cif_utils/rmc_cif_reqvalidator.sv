@@ -14,7 +14,7 @@ module rmc_cif_reqvalidator import rmc_cfg_pkg::*; #(
   parameter int AXI_AW = SYS_ADDR_W    // sys_addr width (== CIF AXI_AW)
 )(
   input  logic [AXI_AW-1:0] req_addr,
-  input  logic [7:0]        req_len,   // AXI awlen/arlen (beats-1)  (burst-end check TODO)
+  input  logic [AXI_LEN_W-1:0]        req_len,   // AXI awlen/arlen (beats-1)  (burst-end check TODO)
   input  logic [2:0]        req_size,  // AXI awsize/arsize          (burst-end check TODO)
   output logic              req_ok     // 1 = address in range / decodable, 0 = error
 );

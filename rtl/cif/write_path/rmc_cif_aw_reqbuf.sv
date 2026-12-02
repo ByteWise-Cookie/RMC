@@ -28,7 +28,7 @@ module rmc_cif_aw_reqbuf #(
   input  logic                   axi_awbuf_push,
   input  logic [AXI_IDW-1:0]     axi_awbuf_id,
   input  logic [AXI_AW-1:0]      axi_awbuf_addr,
-  input  logic [7:0]             axi_awbuf_len,
+  input  logic [AXI_LEN_W-1:0]             axi_awbuf_len,
   input  logic [2:0]             axi_awbuf_size,
   input  logic [1:0]             val_awbuf_err,            // validator BRESP (00 ok / 10 SLVERR / 11 DECERR)
   output logic                   awbuf_axi_full,              // gates the AW accept
@@ -38,7 +38,7 @@ module rmc_cif_aw_reqbuf #(
   input  logic                   wspl_awbuf_ready,
   output logic [AXI_IDW-1:0]     awbuf_wspl_id,
   output logic [AXI_AW-1:0]      awbuf_wspl_addr,
-  output logic [7:0]             awbuf_wspl_len,
+  output logic [AXI_LEN_W-1:0]             awbuf_wspl_len,
   output logic [2:0]             awbuf_wspl_size,
   output logic [1:0]             awbuf_wspl_err
 );

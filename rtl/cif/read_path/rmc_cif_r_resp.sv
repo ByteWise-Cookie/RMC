@@ -111,7 +111,7 @@ module rmc_cif_r_resp #(
   input  logic [N_CH_L-1:0][SLOT_W-1:0]      rrob_rrsp_head_ptr,  // per-channel RD-SRAM run base
   input  logic [CH_W_L-1:0]                  rrob_rrsp_base_ch,   // channel of line 0
   input  logic [PAGE_LSB_L-1:0]              rrob_rrsp_addr_lo,   // ar_addr[PAGE_LSB-1:0]
-  input  logic [7:0]                         rrob_rrsp_len,       // ar_len (beats - 1)
+  input  logic [AXI_LEN_W-1:0]                         rrob_rrsp_len,       // ar_len (beats - 1)
   input  logic [2:0]                         rrob_rrsp_size,      // ar_size (log2 bytes/beat)
 
   // RD-SRAM client-side read port, one per channel (MC writes; CIF drains)
@@ -160,9 +160,9 @@ module rmc_cif_r_resp #(
   logic                          err_q;
   logic [N_CH_L-1:0][SLOT_W-1:0] head_q;      // per-channel RD-SRAM run base
   logic [CH_W_L-1:0]             bch_q;
-  logic [7:0]                    len_q;        // ar_len (beats - 1)
+  logic [AXI_LEN_W-1:0]                    len_q;        // ar_len (beats - 1)
   logic [2:0]                    size_q;       // ar_size (log2 bytes/beat)
-  logic [7:0]                    beat_q;       // current beat index (0..len_q)
+  logic [AXI_LEN_W-1:0]                    beat_q;       // current beat index (0..len_q)
   logic [LINE_W_L-1:0]           line_q;       // current 64 B line index in the page
   logic [OFF_W_L-1:0]            off_q;        // byte offset within the current line
   logic [N_CH_L-1:0][SLOT_W-1:0] cnt_q;        // per-channel lines left behind so far

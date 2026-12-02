@@ -71,7 +71,7 @@ module rmc_cif_rrob #(
                                                    //   offset, [PAGE_LSB-1:PKT_OFF_W] = start line l0.
                                                    //   The resp rebuild walks this per line to re-derive
                                                    //   the channel of each line (see base_ch below).
-  input  logic [7:0]             rspl_rrob_admit_len,        // ar_len  (beats-1)       (resp trim)
+  input  logic [AXI_LEN_W-1:0]             rspl_rrob_admit_len,        // ar_len  (beats-1)       (resp trim)
   input  logic [2:0]             rspl_rrob_admit_size,       // ar_size (log2 beat bytes)(resp trim)
   input  logic [CH_W-1:0]        rspl_rrob_admit_base_ch,    // channel of line 0. Freezes the CH source bits that
                                                    //   sit >= PAGE_LSB (constant across the request, so
@@ -101,7 +101,7 @@ module rmc_cif_rrob #(
   output logic [CH_W-1:0]        rrob_rrsp_base_ch,     // channel of line 0 (frozen out-of-page CH bits)
   output logic [PAGE_LSB-1:0]    rrob_rrsp_addr_lo,     // ar_addr[PAGE_LSB-1:0]: [PKT_OFF_W-1:0] trim offset,
                                                    //   [PAGE_LSB-1:PKT_OFF_W] start line (channel walk)
-  output logic [7:0]             rrob_rrsp_len,         // ar_len
+  output logic [AXI_LEN_W-1:0]             rrob_rrsp_len,         // ar_len
   output logic [2:0]             rrob_rrsp_size         // ar_size
 );
 
@@ -157,7 +157,7 @@ module rmc_cif_rrob #(
   // resp meta, read out at retire for the resp-path trim. Split by when it is known:
   //   mem_adm  {len, size, addr_lo, base_ch} - written at ADMIT (all known then)
   //   mem_head per-channel RD-SRAM head slots - written at rspl_rrob_seg_last (filled by the engines)
-  logic [7:0]                      madm_len  [ROB_DEPTH];
+  logic [AXI_LEN_W-1:0]                      madm_len  [ROB_DEPTH];
   logic [2:0]                      madm_size [ROB_DEPTH];
   logic [PAGE_LSB-1:0]             madm_alo  [ROB_DEPTH];
   logic [CH_W-1:0]                 madm_bch  [ROB_DEPTH];
