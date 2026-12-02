@@ -66,20 +66,20 @@ module rmc_mc_top #(
   input  logic                 mreset,
 
   // per-rank read intake (from the rank demux)
-  input  logic [N_RANKS-1:0]              rd_pkt_valid,
-  input  logic [N_RANKS-1:0][PKT_W-1:0]   rd_pkt,
-  output logic [N_RANKS-1:0]              rd_tcam_ready,
+  input  logic [N_RANKS-1:0]              demux_mc_rd_valid,
+  input  logic [N_RANKS-1:0][PKT_W-1:0]   demux_mc_rd_pkt,
+  output logic [N_RANKS-1:0]              mc_demux_rd_ready,
 
   // per-rank write intake (from the rank demux)
-  input  logic [N_RANKS-1:0]              wr_pkt_valid,
-  input  logic [N_RANKS-1:0][PKT_W-1:0]   wr_pkt,
-  output logic [N_RANKS-1:0]              wr_tcam_ready,
+  input  logic [N_RANKS-1:0]              demux_mc_wr_valid,
+  input  logic [N_RANKS-1:0][PKT_W-1:0]   demux_mc_wr_pkt,
+  output logic [N_RANKS-1:0]              mc_demux_wr_ready,
 
   // per-rank muxed issue (active direction)
-  output logic [N_RANKS-1:0]              out_valid,
-  output logic [N_RANKS-1:0]              out_is_read,
-  output logic [N_RANKS-1:0][PKT_W-1:0]   out_packet,
-  output logic [N_RANKS-1:0][N_BANK-1:0]  out_bank_vector,
+  output logic [N_RANKS-1:0]              mc_fab_out_valid,
+  output logic [N_RANKS-1:0]              mc_fab_out_is_read,
+  output logic [N_RANKS-1:0][PKT_W-1:0]   mc_fab_out_packet,
+  output logic [N_RANKS-1:0][N_BANK-1:0]  mc_fab_out_bank_vector,
 
   // per-rank DFI gear-1 command/address to the PHY (one CA command phase per cycle). The CA bus is
   // per rank here (ranks are independent); a shared-bus cross-rank merge belongs to the rank-
@@ -148,14 +148,14 @@ module rmc_mc_top #(
       ) u_read (
         // inputs
         .mclk(mclk), .mreset(mreset),
-        .pkt_valid(rd_pkt_valid[g]), .pkt(rd_pkt[g]),
+        .pkt_valid(demux_mc_rd_valid[g]), .pkt(demux_mc_rd_pkt[g]),
         .wlre_mode(mode), .bank_ready_vector(bank_ready_vector[g]),
         .compl_rd_ptr(w_rd_ptr), .compl_rd_fire(w_valid),
         .q_hit(w_s_hit), .q_hit_ptr(w_s_hit_ptr), .q_hit_staging(w_s_hit_staging), // write side's answer
         .s_search(w_q_search), .s_valid(w_q_valid),                                // write side's query in
 
         // outputs
-        .tcam_ready(rd_tcam_ready[g]),
+        .tcam_ready(mc_demux_rd_ready[g]),
         .packet(r_packet), .packet_valid(r_valid), .bank_valid_vector(r_bank), .has_ready(r_has_ready),
         .rd_ptr(r_rd_ptr),
         .q_search(r_q_search), .q_valid(r_q_valid),                                // our query to the write side
@@ -168,14 +168,14 @@ module rmc_mc_top #(
       ) u_write (
         // inputs
         .mclk(mclk), .mreset(mreset),
-        .pkt_valid(wr_pkt_valid[g]), .pkt(wr_pkt[g]),
+        .pkt_valid(demux_mc_wr_valid[g]), .pkt(demux_mc_wr_pkt[g]),
         .wlre_mode(mode), .bank_ready_vector(bank_ready_vector[g]),
         .compl_rd_ptr(r_rd_ptr), .compl_rd_fire(r_valid),
         .q_hit(r_s_hit), .q_hit_ptr(r_s_hit_ptr), .q_hit_staging(r_s_hit_staging), // read side's answer
         .s_search(r_q_search), .s_valid(r_q_valid),                                // read side's query in
 
         // outputs
-        .tcam_ready(wr_tcam_ready[g]),
+        .tcam_ready(mc_demux_wr_ready[g]),
         .packet(w_packet), .packet_valid(w_valid), .bank_valid_vector(w_bank), .has_ready(w_has_ready),
         .rd_ptr(w_rd_ptr),
         .q_search(w_q_search), .q_valid(w_q_valid),                                // our query to the read side
@@ -183,13 +183,13 @@ module rmc_mc_top #(
       );
 
       // only the active half can fire, so mux it onto this rank's issue port
-      assign out_valid[g]       = r_valid | w_valid;
-      assign out_is_read[g]     = r_valid;
-      assign out_packet[g]      = r_valid ? r_packet : w_packet;
-      assign out_bank_vector[g] = r_valid ? r_bank   : w_bank;
+      assign mc_fab_out_valid[g]       = r_valid | w_valid;
+      assign mc_fab_out_is_read[g]     = r_valid;
+      assign mc_fab_out_packet[g]      = r_valid ? r_packet : w_packet;
+      assign mc_fab_out_bank_vector[g] = r_valid ? r_bank   : w_bank;
 
       // the issue one-hot is the per-bank admit valid for this rank
-      assign bank_valid[g] = out_bank_vector[g];
+      assign bank_valid[g] = mc_fab_out_bank_vector[g];
 
       // per-bank cells: the issued packet admits into its target bank; the bank's admit_ready is
       // its can_drain back to the TCAM. Packet = {rob_idx, slot, daddr}; daddr = {.., row, col}.
@@ -223,7 +223,7 @@ module rmc_mc_top #(
           .t_rcd(TIMER_W'(tmg[g].t_rcd)), .t_rp(TIMER_W'(tmg[g].t_rp)), .t_ras(TIMER_W'(tmg[g].t_ras)),
           .t_rtp(TIMER_W'(tmg[g].t_rtp)), .t_wr(TIMER_W'(tmg[g].t_wr_eff)),
           .arb_sb_grant_act(grant_act[b]), .arb_sb_grant_cas(grant_cas[b]), .arb_sb_grant_pre(grant_pre[b]),
-          .arb_sb_cas_is_write(~out_is_read[g]),
+          .arb_sb_cas_is_write(~mc_fab_out_is_read[g]),
 
           // outputs
           .sb_bank_can_act(sb_can_act), .sb_bank_can_cas(sb_can_cas), .sb_bank_can_pre(sb_can_pre)
@@ -234,11 +234,11 @@ module rmc_mc_top #(
           .clk          (mclk),
           .rst_n        (mreset),
           .tcam_bank_valid (bank_valid[g][b]),
-          .tcam_bank_idx   (out_packet[g][PKT_W-1 -: ROB_IDX_W]), // CIF rob_index
-          .tcam_bank_row   (out_packet[g][ROW_W+COL_W-1 : COL_W]),
-          .tcam_bank_col   (out_packet[g][COL_W-1 : 0]),
-          .tcam_bank_op    (~out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
-          .tcam_bank_sptr  (out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
+          .tcam_bank_idx   (mc_fab_out_packet[g][PKT_W-1 -: ROB_IDX_W]), // CIF rob_index
+          .tcam_bank_row   (mc_fab_out_packet[g][ROW_W+COL_W-1 : COL_W]),
+          .tcam_bank_col   (mc_fab_out_packet[g][COL_W-1 : 0]),
+          .tcam_bank_op    (~mc_fab_out_is_read[g]),                     // rmc_bank: 0 = read, 1 = write
+          .tcam_bank_sptr  (mc_fab_out_packet[g][ADDR_W +: SLOT_W]),     // WD/RD-SRAM slot
           // fold the three timing levels: per-bank (bank_sb) & bank-group & rank. A CAS also needs
           // the direction-matched turnaround (read -> can_rd_rank/tWTR, write -> can_wr_rank/tRTW).
           // A pending refresh blocks new ACTs so the banks can drain to idle.

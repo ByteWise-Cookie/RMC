@@ -50,12 +50,12 @@ module rmc_mc_sched_tb;
   rmc_mc_top #( .T_INIT(scaled()) ) dut (
     // inputs
     .mclk(mclk), .mreset(mreset),
-    .rd_pkt_valid(rd_pkt_valid), .rd_pkt(rd_pkt),
-    .wr_pkt_valid(wr_pkt_valid), .wr_pkt(wr_pkt),
+    .demux_mc_rd_valid(rd_pkt_valid), .demux_mc_rd_pkt(rd_pkt),
+    .demux_mc_wr_valid(wr_pkt_valid), .demux_mc_wr_pkt(wr_pkt),
     // outputs
-    .rd_tcam_ready(rd_tcam_ready), .wr_tcam_ready(wr_tcam_ready),
-    .out_valid(out_valid), .out_is_read(out_is_read), .out_packet(out_packet),
-    .out_bank_vector(out_bank_vector),
+    .mc_demux_rd_ready(rd_tcam_ready), .mc_demux_wr_ready(wr_tcam_ready),
+    .mc_fab_out_valid(out_valid), .mc_fab_out_is_read(out_is_read), .mc_fab_out_packet(out_packet),
+    .mc_fab_out_bank_vector(out_bank_vector),
     .dfi_cs_n(dfi_cs_n), .dfi_address(dfi_address)
   );
 
