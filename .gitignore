@@ -31,3 +31,6 @@ tb/mem_model/*
 
 # third-party excluded
 _thirdparty_excluded/
+
+# local code index (ctags/cscope/graph), rebuild with .codeindex/build.sh
+.codeindex/
