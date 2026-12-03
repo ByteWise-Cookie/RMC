@@ -39,7 +39,7 @@ module rmc_cif_addrmap import rmc_cfg_pkg::*; #(
 
   // slice the decoded bus: offset | ch | daddr   (LSB->MSB)
   assign offset = dec[PKT_OFF_W-1:0];
-  assign ch     = dec[PKT_OFF_W            +: CH_W];
+  assign ch     = dec[PKT_OFF_W            +: CH_W]; // FIX: channel bits will be indpendant and should be spratly mappable CH[1:0]  can be ch[1] = b12, and ch[0] = b16 or soo not a staged ch0[b], ch1[b+1]
   assign daddr  = dec[PKT_OFF_W + CH_W     +: DADDR_W];
 
 endmodule : rmc_cif_addrmap
