@@ -77,25 +77,25 @@ module rmc_mc_rank_d_abr
 
   wire [N_RANKS-1:0] pre_valid = rank_dabr_pre0_valid | rank_dabr_pre1_valid;
 
-  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_rr (
+  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS) ) u_cas_rr (
     // inputs
     .mclk(mclk), .mreset(mreset), .ready_vector(rank_dabr_cas_valid), .prio('0), .grant_taken(iss_cas & accept),
     // outputs
     .grant_valid(cas_any), .grant_oh(), .grant_idx(cas_rank)
   );
-  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_rr (
+  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS) ) u_act_rr (
     // inputs
     .mclk(mclk), .mreset(mreset), .ready_vector(rank_dabr_act_valid), .prio('0), .grant_taken(iss_act & accept),
     // outputs
     .grant_valid(act_any), .grant_oh(), .grant_idx(act_rank)
   );
-  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_pre_rr (
+  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS) ) u_pre_rr (
     // inputs
     .mclk(mclk), .mreset(mreset), .ready_vector(pre_valid), .prio('0), .grant_taken(iss_pre & accept),
     // outputs
     .grant_valid(pre_any), .grant_oh(), .grant_idx(pre_rank)
   );
-  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_maint_rr (
+  rmc_mc_wrr_arb #( .INPUT_WIDTH(N_RANKS) ) u_maint_rr (
     // inputs
     .mclk(mclk), .mreset(mreset), .ready_vector(rank_dabr_maint_req), .prio('0), .grant_taken(iss_maint & accept),
     // outputs

@@ -302,13 +302,13 @@ module rmc_mc_top #(
       // cross-class pick, DFI encode and issue grant now happen once, across ranks, below the loop.
 
       for (genvar bg = 0; bg < N_BG; bg++) begin : g_grp_arb
-        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act (
+        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG) ) u_act (
           // inputs
           .mclk(mclk), .mreset(mreset), .ready_vector(act_rdy[bg]), .prio('0),
           .grant_taken(dabr_rank_grant_act[g] & (act_bg_sel == BG_W'(bg))),
           // outputs
           .grant_valid(act_grp_win[bg]), .grant_oh(), .grant_idx(act_grp_idx[bg]) );
-        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas (
+        rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BANK_PER_BG) ) u_cas (
           // inputs
           .mclk(mclk), .mreset(mreset), .ready_vector(cas_rdy[bg]), .prio('0),
           .grant_taken(dabr_rank_grant_cas[g] & (cas_bg_sel == BG_W'(bg))),
@@ -327,12 +327,12 @@ module rmc_mc_top #(
       //
       // The rank-scope can_* gate (BG + rank scoreboards) is already folded into each bank's
       // can_act/can_cas up in the g_bank loop, so act_rdy/cas_rdy honour it before L1 - L2 is final.
-      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_act_l2 (
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG) ) u_act_l2 (
         // inputs
         .mclk(mclk), .mreset(mreset), .ready_vector(act_grp_win), .prio('0), .grant_taken(dabr_rank_grant_act[g]),
         // outputs
         .grant_valid(act_win), .grant_oh(), .grant_idx(act_bg_sel) );
-      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG), .WEIGHT_WIDTH(2), .PRIO_WIDTH(1), .PRIORITY_EN(1'b0) ) u_cas_l2 (
+      rmc_mc_wrr_arb #( .INPUT_WIDTH(N_BG) ) u_cas_l2 (
         // inputs
         .mclk(mclk), .mreset(mreset), .ready_vector(cas_grp_win), .prio('0), .grant_taken(dabr_rank_grant_cas[g]),
         // outputs
