@@ -12,9 +12,12 @@
 // PRE+ACT opens the row, then CAS the whole group. cas_fifo holds hits to the row
 // already open. Depths = BANK_Q_DEPTH = P_MAX (the row-hit train).
 //
-// Fairness cap: cas_weight counts CAS to the open row (reset on PRE). Once it hits
-// MAX_WEIGHT and another row (or a refresh) is waiting, the row-hit drain stops and
-// the page is closed, so a long row-hit train cannot starve a queued miss.
+// Open-page drain: the page serves its opened miss-group, then the queued row-hits, and only
+// closes (for a waiting row/refresh) once cas_fifo is empty - it never closes with a hit queued.
+// A fairness cap (cas_weight, reset on PRE) bounds the row-hit run: after MAX_WEIGHT served hits,
+// new hits stop entering cas_fifo and overflow down the miss path as their own row-group (re-opened
+// later), so cas drains and the page can hand over. Lossless. In the STAGE-24 map a row-streak is
+// <= P_MAX << MAX_WEIGHT, so the cap is defensive and rarely trips.
 //
 // FSM: IDLE -ACT-> ACTING -(sb_bank_can_cas=tRCD)-> OPEN -(CAS drain)-> PRE -> PREING
 //      -(sb_bank_can_act=tRP)-> IDLE ; MAINTING for refresh/RFM. Scoreboard can_* gate issue and
@@ -30,7 +33,7 @@ module rmc_bank #(
   parameter int RM_DEPTH   = BANK_Q_DEPTH, // row_miss_fifo depth
   parameter int IDX_W      = CFG_ROB_IDX_W, // CIF rob_index tag width (= clog2 CFG_ROB_DEPTH)
   parameter int SPTR_W     = CFG_SLOT_W,    // payload pointer / sram slot (= clog2 LINE_BUDGET)
-  parameter int MAX_WEIGHT = 8             // row-hit streak cap: close the page after this many hits
+  parameter int MAX_WEIGHT = 12             // row-hit run cap; beyond it new hits overflow to the miss path
 )(
   input  logic              clk,
   input  logic              rst_n,
@@ -122,45 +125,48 @@ module rmc_bank #(
   //       benign re-open. Gated to OPEN|ACTING; open_row is stale in IDLE/PREING.
   //  CMP2 same_last = staged row == last_miss_row. Admit-side grouping: a miss to the same row as
   //       the last miss keeps the toggle, a miss to a new row flips it.
-  logic row_hit, row_miss, same_last, new_row, push_tgl, stg_consume;
+  // row-hit run counter (reset on PRE); gates cas intake at the cap below.
+  localparam int CW = (MAX_WEIGHT > 1) ? $clog2(MAX_WEIGHT+1) : 1;
+  logic [CW-1:0] cas_weight;
+  wire weight_cap = (cas_weight == CW'(MAX_WEIGHT));
+
+  logic row_hit, row_miss, same_last, new_row, push_tgl, stg_consume, to_miss;
   assign row_hit   = stg_valid & (state == OPEN | state == ACTING) & (stg_row == open_row);
   assign row_miss  = stg_valid & ~row_hit;
   assign same_last = (stg_row == last_miss_row);
-  assign new_row   = row_miss & ~same_last;
-  assign push_tgl  = new_row ? ~toggle : toggle;
 
-  // route the staged packet: hit -> cas_fifo, miss -> row_miss_fifo, each gated by its own fifo.
-  // hit/miss are mutually exclusive, so at most one fires; the staged entry leaves on either.
-  assign cas_wr = row_hit  & ~cas_full;
-  assign rm_wr  = row_miss & ~rm_full;
+  // fairness cap: once the open row has taken MAX_WEIGHT hits, stop admitting new hits into cas_fifo
+  // and overflow them down the miss path (cap_hit). Lossless - the overflow forms its own row-group
+  // (a waiting miss has set last_miss_row to a different row, so new_row flips the first overflow)
+  // and re-opens the same row later, letting cas drain so the page can hand over.
+  wire cap_hit = row_hit & weight_cap;
+  assign to_miss  = row_miss | cap_hit;              // what actually enters row_miss_fifo
+  assign new_row  = to_miss & ~same_last;
+  assign push_tgl = new_row ? ~toggle : toggle;
+
+  // route the staged packet: hit (under the cap) -> cas_fifo, miss or overflow hit -> row_miss_fifo.
+  assign cas_wr = row_hit & ~weight_cap & ~cas_full;
+  assign rm_wr  = to_miss & ~rm_full;
   assign stg_consume = cas_wr | rm_wr;
 
   // scheduler-facing readiness: room to stage the next packet (empty, or the staged one is consumed
   // this cycle). Row-independent -> no loop with the issue pick that drives tcam_bank_row.
   assign bank_tcam_ready = ~stg_valid | stg_consume;
 
-  // row-hit streak cap: count CAS to the open row, reset on PRE. Once the cap is hit AND another
-  // row (or a refresh) is waiting, stop serving row-hits and close the page so the waiting row gets
-  // served - keeps a long row-hit train from starving a queued miss.
-  localparam int CW = (MAX_WEIGHT > 1) ? $clog2(MAX_WEIGHT+1) : 1;
-  logic [CW-1:0] cas_weight;
-  wire weight_cap = (cas_weight == CW'(MAX_WEIGHT));
-  wire cap_stall  = weight_cap & (~rm_empty | maint_bank_pending); // cap reached and something else waits
-
   // CAS source: the just-opened group (row_miss head whose toggle matches), then the queued hits
   logic miss_grp_valid, cas_src_miss, cas_src_hit;
   assign miss_grp_valid = (state == OPEN) & ~rm_empty & (rm_tgl == cur_toggle);
   assign cas_src_miss   = miss_grp_valid;
-  assign cas_src_hit    = (state == OPEN) & ~cas_empty & ~miss_grp_valid & ~cap_stall;
+  assign cas_src_hit    = (state == OPEN) & ~cas_empty & ~miss_grp_valid;
 
   // command readiness to the arb
   logic need_switch;
-  // current group done, and either the hits ran out or the streak cap tripped, and another row
-  // (or a refresh) is waiting -> close the page
+  // current group drained AND all open-row hits completed (cas_empty), and another row-group or a
+  // refresh is waiting -> close the page. The page never closes with a hit still queued.
   assign need_switch = (state == OPEN) & ~miss_grp_valid &
-                       (~rm_empty | maint_bank_pending) & (cas_empty | weight_cap);
+                       (~rm_empty | maint_bank_pending) & cas_empty;
   assign bank_arb_act_rdy = (state == IDLE) & ~rm_empty & sb_bank_can_act;
-  assign bank_arb_cas_rdy = (state == OPEN) & sb_bank_can_cas & (cas_src_miss | cas_src_hit);
+  assign bank_arb_cas_rdy = (state == OPEN) & sb_bank_can_cas & (cas_src_miss | cas_src_hit); //
   assign bank_arb_pre_rdy = need_switch & sb_bank_can_pre;
 
   // pop a fifo on the matching CAS grant
@@ -224,10 +230,10 @@ module rmc_bank #(
     end
   end
 
-  // row-hit streak counter: ++ per granted row-hit CAS (saturating), reset when the page closes
+  // row-hit run counter: ++ per granted row-hit CAS (saturating at the cap), reset when page closes.
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n)                              cas_weight <= '0;
-    else if (arb_bank_grant_pre)                      cas_weight <= '0;             // page closed
+    if (!rst_n)                  cas_weight <= '0;
+    else if (arb_bank_grant_pre) cas_weight <= '0;
     else if (arb_bank_grant_cas & cas_src_hit & ~weight_cap) cas_weight <= cas_weight + CW'(1);
   end
 
