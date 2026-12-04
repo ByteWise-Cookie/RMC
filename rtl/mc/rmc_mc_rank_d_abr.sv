@@ -187,6 +187,15 @@ module rmc_mc_rank_d_abr
     end
   end
 
+  // DATAPATH NOTE: the winning CAS's sptr (WD/RD-SRAM slot) and idx (rob_index) do NOT ride the arb.
+  // Unlike row/col/bank (which the DFI CA encoder needs, so they are muxed stage-by-stage into the
+  // bundle), sptr/idx have no DFI consumer - they are side-fetched at the commit by the final winner
+  // this arb already exposes: {dabr_phsr_rank0, dabr_phsr_bank0} + accept. In mc_top:
+  //   sptr -> mc_fab_slot = bank_sptr[rank0][bank0]   (data path, to the fabric)
+  //   idx  -> mc_resp     = bank_idx [rank0][bank0]   (response path, parked until planned)
+  // Same select as the final CAS grant, one flat (N_RANKS*N_BANK):1 mux each. chan is derived from
+  // the addr map (pending the per-channel question). gear >= 2: slot 1 may also be CAS -> second fetch.
+
   // TODO(maint): fold the per-rank refresh request in above CAS as a rank-exclusive (solo) slot-0
   // candidate, driving dabr_rank_grant_maint and gating co-issue. dq_free also stubbed (cross-rank DQ tracker).
 

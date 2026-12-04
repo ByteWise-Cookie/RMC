@@ -94,6 +94,15 @@ module rmc_mc_top #(
   logic [N_RANKS-1:0][N_BANK-1:0] bank_valid;
   logic [N_RANKS-1:0][N_BANK-1:0] bank_ready_vector;
 
+  // per-{rank,bank} CAS tags, collected flat for a commit-time winner-select mux (NOT carried
+  // through the arb; see rmc_mc_rank_d_abr DATAPATH NOTE). sptr -> fabric, idx -> resp (parked).
+  logic [N_RANKS-1:0][N_BANK-1:0][SLOT_W-1:0]    bank_sptr;
+  logic [N_RANKS-1:0][N_BANK-1:0][ROB_IDX_W-1:0] bank_idx;
+
+  // CAS commit to the data fabric (driven below, once the shared-DFI winner is known)
+  logic              fab_cas_valid, fab_cas_is_read;
+  logic [SLOT_W-1:0] fab_cas_slot;
+
   // free-running global cycle counter (spec block #20): the shared time base every per-bank
   // scoreboard compares its absolute deadlines against. Read-only to the banks.
   logic [GC_W-1:0] gc;
@@ -284,8 +293,9 @@ module rmc_mc_top #(
           .bank_arb_op  (bank_out_op[b]),
           .bank_arb_row (bank_out_row[b]),
           .bank_arb_col (bank_out_col[b]),
-          .bank_maint_idle  (bank_idle[b])
-          // TODO: bank_arb_idx/bank_arb_sptr (read/write data-path tags) -> data fabric.
+          .bank_maint_idle  (bank_idle[b]),
+          .bank_arb_idx  (bank_idx [g][b]),   // rob_index -> resp mux (parked)
+          .bank_arb_sptr (bank_sptr[g][b])    // WD/RD-SRAM slot -> fabric commit mux
         );
       end
 
@@ -440,6 +450,80 @@ module rmc_mc_top #(
 
 
 
+  // ===== data SRAMs, staged at mc_top =====
+  // One mc_top is one channel, so there is a single WD-SRAM and a single RD-SRAM here.
+  // WD-SRAM holds write lines (CIF writes, fabric reads); RD-SRAM holds read lines
+  // (fabric writes, CIF drains). One 64 B line per slot.
+  localparam int LINE_W = PKT_BYTES * 8;   // 512 b
+  localparam int N_SLOT = 1 << SLOT_W;     // slots
+
+  // MACRO-REPLACE SWAP POINT (the only spot). Behavioural rmc_sram now; to tape out,
+  // redefine RMC_DATA_SRAM to a foundry 1W/1R macro wrapper with the SAME ports
+  // (clk, we/waddr/wdata, re/raddr/rdata) and RD_LAT=1. The real macro is dual-clock
+  // (wr = aclk, rd = dfi); this behavioural stand-in is single-clock and holds only
+  // until the rank-demux / async-FIFO aclk boundary is wired. Nothing else changes.
+`ifndef RMC_DATA_SRAM
+ `define RMC_DATA_SRAM rmc_sram
+`endif
+
+  logic              cif_wds_we,    fab_wds_re;
+  logic [SLOT_W-1:0] cif_wds_waddr, fab_wds_raddr;
+  logic [LINE_W-1:0] cif_wds_wdata, wds_fab_rdata;
+
+  logic              fab_rds_we,    cif_rds_re;
+  logic [SLOT_W-1:0] fab_rds_waddr, cif_rds_raddr;
+  logic [LINE_W-1:0] fab_rds_wdata, rds_cif_rdata;
+
+  // write-data line store: CIF writes, fabric reads at slot
+  `RMC_DATA_SRAM #( .WIDTH(LINE_W), .DEPTH(N_SLOT), .RD_LAT(1), .COLLIDE("READ_FIRST") )
+  u_wd_sram (
+    .clk   (mclk),
+    .we    (cif_wds_we),   .waddr (cif_wds_waddr), .wdata (cif_wds_wdata),
+    .re    (fab_wds_re),   .raddr (fab_wds_raddr), .rdata (wds_fab_rdata)
+  );
+
+  // read-data line store: fabric writes the returned line, CIF drains
+  `RMC_DATA_SRAM #( .WIDTH(LINE_W), .DEPTH(N_SLOT), .RD_LAT(1), .COLLIDE("READ_FIRST") )
+  u_rd_sram (
+    .clk   (mclk),
+    .we    (fab_rds_we),   .waddr (fab_rds_waddr), .wdata (fab_rds_wdata),
+    .re    (cif_rds_re),   .raddr (cif_rds_raddr), .rdata (rds_cif_rdata)
+  );
+
+  // data fabric: wired to the staged SRAM ports. The cas-commit {rob_idx,slot}
+  // tag path, the dfi data bus and the completion channel are tied off until the
+  // L3->fabric tag path and the dfi adapter land.
+  rmc_mc_data_fabric u_fabric (
+    .dfi_clk   (mclk),                 // G=1 stand-in; real dfi_clk comes from the PHY
+    .dfi_rst_n (mreset),
+
+    // WD-SRAM read port (fabric reads the write line)
+    .fab_wds_re    (fab_wds_re),
+    .fab_wds_raddr (fab_wds_raddr),
+    .wds_fab_rdata (wds_fab_rdata),
+
+    // RD-SRAM write port (fabric writes the returned line)
+    .fab_rds_we    (fab_rds_we),
+    .fab_rds_waddr (fab_rds_waddr),
+    .fab_rds_wdata (fab_rds_wdata),
+
+    // cas-commit: slot side-muxed from the final CAS winner (driven below). rob_idx/chan parked:
+    // rob_idx is the resp path (not planned); chan pends the per-channel question.
+    .mc_fab_cas_valid (fab_cas_valid),
+    .mc_fab_is_read   (fab_cas_is_read),
+    .mc_fab_rob_idx   ('0),
+    .mc_fab_slot      (fab_cas_slot),
+    .csr_fab_t_wrlat  ('0), .csr_fab_t_rdlat ('0),   // TODO: from timing CSR / PHY
+
+    // dfi data bus: inputs tied, outputs open (adapter/dfi_if not wired yet)
+    .dfi_fab_rddata ('0), .dfi_fab_rddata_valid ('0), .dfi_fab_rddata_cs ('0),
+    .fab_dfi_wrdata_en (), .fab_dfi_wrdata (), .fab_dfi_wrdata_mask (), .fab_dfi_wrdata_cs (),
+    .fab_dfi_rddata_en (),
+
+    // completion channel: open (compl FIFO -> CIF ROBs not wired yet)
+    .fab_cmpl_valid (), .fab_cmpl_is_read (), .fab_cmpl_rob_idx (), .fab_cmpl_status ()
+  );
+
   // ===== cross-rank command arbiter + shared gear-1 DFI =====
   // One command bundle per cycle across all ranks (shared CA bus). rank_d_abr arbitrates the per-
   // rank class candidates, folds refresh (rank-exclusive, solo) and packs the bundle; at gear-1
@@ -480,6 +564,14 @@ module rmc_mc_top #(
       default:                       shared_kind = KIND_NOP;
     endcase
   end
+
+  // CAS commit to the data fabric: fetch the winning bank's slot by the final arb's winner
+  // {rank0,bank0}, qualified by the shared DFI accept and a CAS kind. One (N_RANKS*N_BANK):1 mux.
+  // sptr is side-selected here, never carried through the arb (the DFI CA encode never needs it).
+  wire cas_kind_commit   = (shared_kind == KIND_RD) | (shared_kind == KIND_WR);
+  assign fab_cas_valid   = shared_accept & cas_kind_commit;
+  assign fab_cas_is_read = (shared_kind == KIND_RD);
+  assign fab_cas_slot    = bank_sptr[dabr_phsr_rank0][dabr_phsr_bank0];
 
   rmc_mc_dfi_ca #( .CA_W(CA_W), .ROW_W(ROW_W), .COL_W(11), .BG_W(BG_W), .BA_W(BANK_PER_BG_W) ) u_dfi (
     // inputs
