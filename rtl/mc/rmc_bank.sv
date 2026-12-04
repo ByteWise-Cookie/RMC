@@ -26,7 +26,8 @@
 import rmc_cfg_pkg::*;
 
 module rmc_bank #(
-  parameter int Q_DEPTH    = BANK_Q_DEPTH, // cas_fifo / row_miss_fifo depth (= P_MAX)
+  parameter int CAS_DEPTH  = BANK_Q_DEPTH, // cas_fifo depth (row-hit train, = P_MAX)
+  parameter int RM_DEPTH   = BANK_Q_DEPTH, // row_miss_fifo depth
   parameter int IDX_W      = CFG_ROB_IDX_W, // CIF rob_index tag width (= clog2 CFG_ROB_DEPTH)
   parameter int SPTR_W     = CFG_SLOT_W,    // payload pointer / sram slot (= clog2 LINE_BUDGET)
   parameter int MAX_WEIGHT = 8             // row-hit streak cap: close the page after this many hits
@@ -35,8 +36,7 @@ module rmc_bank #(
   input  logic              rst_n,
   // admit one packet into this bank (from the decoder, after the lookahead)
   input  logic              tcam_bank_valid,
-  output logic              bank_tcam_ready,
-  output logic              bank_tcam_rdy_any,  // room for one more regardless of hit/miss (scheduler can_drain)
+  output logic              bank_tcam_ready,    // room to stage the next packet (scheduler can_drain); row-independent
   input  logic [IDX_W-1:0]  tcam_bank_idx,      // CIF rob_index, returned with the CAS
   input  logic [ROW_W-1:0]  tcam_bank_row,
   input  logic [COL_W-1:0]  tcam_bank_col,
@@ -44,7 +44,7 @@ module rmc_bank #(
   input  logic [SPTR_W-1:0] tcam_bank_sptr,
 
   // timing legality from the scoreboard (per this bank)
-  input  logic              sb_bank_can_act,
+  input  logic              sb_bank_can_act, // RENAME ti sb_can_act or s_bank_can_act
   input  logic              sb_bank_can_cas,
   input  logic              sb_bank_can_pre,
 
@@ -61,7 +61,7 @@ module rmc_bank #(
   input  logic              arb_bank_grant_act,
   input  logic              arb_bank_grant_cas,
   input  logic              arb_bank_grant_pre,
-  input  logic              arb_bank_grant_maint,
+  input  logic              arb_bank_grant_maint, // WATCH out for maint_bank_done and this signals should be handled carefully
 
   // issued-command payload (packer picks by command)
   output logic [ROW_W-1:0]  bank_arb_row,        // ACT
@@ -81,9 +81,9 @@ module rmc_bank #(
   assign bank_maint_idle = (state == IDLE);
 
   logic [ROW_W-1:0] open_row;      // currently open DRAM row (valid in OPEN)
-  logic             cur_toggle;    // toggle of the group whose row is open
+  logic             cur_toggle;    // toggle of the group whose row is open // RENAME to row miss toggle like row_miss_toggle
   logic [ROW_W-1:0] last_miss_row; // CMP2 target (admit-side grouping)
-  logic             toggle;        // current admit-side group toggle
+  logic             toggle;        // current admit-side group toggle // WHAT is the use of toggle and cur_toggle
 
   // cas_fifo: hits to the open row. entry = {idx, col, op, sptr}
   localparam int CAS_W = IDX_W + COL_W + 1 + SPTR_W;
@@ -104,20 +104,40 @@ module rmc_bank #(
   logic [SPTR_W-1:0] rm_sptr; logic rm_tgl;
   assign {rm_idx, rm_row, rm_col, rm_op, rm_sptr, rm_tgl} = rm_head;
 
-  // admit classify: CMP1 = hit to the currently open row
-  logic hit, adm_fire, adm_miss, new_row, push_tgl;
-  assign hit      = (state == OPEN) & (tcam_bank_row == open_row);           // CMP1
-  assign bank_tcam_ready = hit ? ~cas_full : ~rm_full;
-  // row-independent readiness for the scheduler: room whether the next packet hits or misses. Not
-  // a function of tcam_bank_row, so it does not form a loop with the issue pick that drives tcam_bank_row.
-  assign bank_tcam_rdy_any = ~cas_full & ~rm_full;
-  assign adm_fire = tcam_bank_valid & bank_tcam_ready;
-  assign adm_miss = adm_fire & ~hit;
-  assign new_row  = adm_miss & (tcam_bank_row != last_miss_row);             // CMP2
-  assign push_tgl = new_row ? ~toggle : toggle;
+  // admit staging: one registered packet, classified BEFORE it enters a fifo. hit/miss is computed
+  // off the REGISTERED row (stg_row), never the live tcam port, so the readiness the scheduler sees
+  // does not depend on tcam_bank_row and cannot form a loop with the issue pick. The classify
+  // re-evaluates each cycle, so a packet that misses while the page is closed becomes a hit if its
+  // row opens before the target fifo frees up.
+  logic              stg_valid;
+  logic [IDX_W-1:0]  stg_idx;
+  logic [ROW_W-1:0]  stg_row;
+  logic [COL_W-1:0]  stg_col;
+  logic              stg_op;
+  logic [SPTR_W-1:0] stg_sptr;
 
-  assign cas_wr = adm_fire & hit;
-  assign rm_wr  = adm_miss;
+  // two comparators on the staged (registered) row, in parallel:
+  //  CMP1 row_hit   = staged row == the open row. open_row is valid from the IDLE->ACTING latch, so
+  //       a packet to the row being opened during ACTING hits (rides the open page) instead of a
+  //       benign re-open. Gated to OPEN|ACTING; open_row is stale in IDLE/PREING.
+  //  CMP2 same_last = staged row == last_miss_row. Admit-side grouping: a miss to the same row as
+  //       the last miss keeps the toggle, a miss to a new row flips it.
+  logic row_hit, row_miss, same_last, new_row, push_tgl, stg_consume;
+  assign row_hit   = stg_valid & (state == OPEN | state == ACTING) & (stg_row == open_row);
+  assign row_miss  = stg_valid & ~row_hit;
+  assign same_last = (stg_row == last_miss_row);
+  assign new_row   = row_miss & ~same_last;
+  assign push_tgl  = new_row ? ~toggle : toggle;
+
+  // route the staged packet: hit -> cas_fifo, miss -> row_miss_fifo, each gated by its own fifo.
+  // hit/miss are mutually exclusive, so at most one fires; the staged entry leaves on either.
+  assign cas_wr = row_hit  & ~cas_full;
+  assign rm_wr  = row_miss & ~rm_full;
+  assign stg_consume = cas_wr | rm_wr;
+
+  // scheduler-facing readiness: room to stage the next packet (empty, or the staged one is consumed
+  // this cycle). Row-independent -> no loop with the issue pick that drives tcam_bank_row.
+  assign bank_tcam_ready = ~stg_valid | stg_consume;
 
   // row-hit streak cap: count CAS to the open row, reset on PRE. Once the cap is hit AND another
   // row (or a refresh) is waiting, stop serving row-hits and close the page so the waiting row gets
@@ -155,10 +175,10 @@ module rmc_bank #(
   assign bank_arb_sptr = cas_src_miss ? rm_sptr : cas_sptr;
 
   // the two queues
-  rmc_fifo #(.WIDTH(CAS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_cas_fifo (
+  rmc_fifo #(.WIDTH(CAS_W), .DEPTH(CAS_DEPTH), .FWFT(1'b1)) u_cas_fifo (
     // inputs
     .clk(clk), .rst_n(rst_n),
-    .wr_en(cas_wr), .wr_data({tcam_bank_idx, tcam_bank_col, tcam_bank_op, tcam_bank_sptr}),
+    .wr_en(cas_wr), .wr_data({stg_idx, stg_col, stg_op, stg_sptr}),
     .rd_en(cas_rd),
 
     // outputs
@@ -167,10 +187,10 @@ module rmc_bank #(
     .almost_full(), .almost_empty(), .count(), .overflow(), .underflow()
   );
 
-  rmc_fifo #(.WIDTH(MISS_W), .DEPTH(Q_DEPTH), .FWFT(1'b1)) u_row_miss_fifo (
+  rmc_fifo #(.WIDTH(MISS_W), .DEPTH(RM_DEPTH), .FWFT(1'b1)) u_row_miss_fifo (
     // inputs
     .clk(clk), .rst_n(rst_n),
-    .wr_en(rm_wr), .wr_data({tcam_bank_idx, tcam_bank_row, tcam_bank_col, tcam_bank_op, tcam_bank_sptr, push_tgl}),
+    .wr_en(rm_wr), .wr_data({stg_idx, stg_row, stg_col, stg_op, stg_sptr, push_tgl}),
     .rd_en(rm_rd),
 
     // outputs
@@ -179,14 +199,28 @@ module rmc_bank #(
     .almost_full(), .almost_empty(), .count(), .overflow(), .underflow()
   );
 
-  // admit-side grouping state (tracks the row/toggle of the last miss)
+  // admit staging register: load from the TCAM when there is room (empty or consumed this cycle).
+  // The push to a fifo uses the OLD staged entry (combinational, this cycle) before the reg reloads.
+  wire stg_load = tcam_bank_valid & bank_tcam_ready;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) stg_valid <= 1'b0;
+    else if (stg_load) begin
+      stg_valid <= 1'b1;
+      stg_idx <= tcam_bank_idx; stg_row <= tcam_bank_row; stg_col <= tcam_bank_col;
+      stg_op  <= tcam_bank_op;  stg_sptr <= tcam_bank_sptr;
+    end else if (stg_consume) begin
+      stg_valid <= 1'b0;
+    end
+  end
+
+  // admit-side grouping state (tracks the row/toggle of the last pushed miss)
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       toggle        <= 1'b0;
       last_miss_row <= '0;
-    end else if (adm_miss) begin
+    end else if (rm_wr) begin
       toggle        <= push_tgl;
-      last_miss_row <= tcam_bank_row;
+      last_miss_row <= stg_row;
     end
   end
 
@@ -201,7 +235,7 @@ module rmc_bank #(
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state      <= IDLE;
-      open_row   <= '0;
+      open_row   <= '0; // ROW valid signal is missing
       cur_toggle <= 1'b0;
     end else begin
       unique case (state)

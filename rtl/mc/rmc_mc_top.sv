@@ -286,7 +286,7 @@ module rmc_mc_top #(
           .maint_bank_done     (maint_done),
 
           // outputs
-          .bank_tcam_rdy_any(bank_ready_vector[g][b]),          // row-independent: no issue<->ready loop
+          .bank_tcam_ready(bank_ready_vector[g][b]),            // row-independent (staged): no issue<->ready loop
           .bank_arb_act_rdy (act_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .bank_arb_cas_rdy (cas_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
           .bank_arb_pre_rdy (pre_rdy[b / N_BANK_PER_BG][b % N_BANK_PER_BG]),
