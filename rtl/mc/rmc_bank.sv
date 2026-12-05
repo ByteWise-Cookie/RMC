@@ -83,7 +83,8 @@ module rmc_bank #(
 
   assign bank_maint_idle = (state == IDLE);
 
-  logic [ROW_W-1:0] open_row;      // currently open DRAM row (valid in OPEN)
+  logic [ROW_W-1:0] open_row;      // row latched at ACT
+  logic             open_row_valid; // open_row is open and CAS-able: set once tRCD is met (ACTING->OPEN), cleared on PRE
   logic             cur_toggle;    // toggle of the group whose row is open // RENAME to row miss toggle like row_miss_toggle
   logic [ROW_W-1:0] last_miss_row; // CMP2 target (admit-side grouping)
   logic             toggle;        // current admit-side group toggle // WHAT is the use of toggle and cur_toggle
@@ -120,9 +121,8 @@ module rmc_bank #(
   logic [SPTR_W-1:0] stg_sptr;
 
   // two comparators on the staged (registered) row, in parallel:
-  //  CMP1 row_hit   = staged row == the open row. open_row is valid from the IDLE->ACTING latch, so
-  //       a packet to the row being opened during ACTING hits (rides the open page) instead of a
-  //       benign re-open. Gated to OPEN|ACTING; open_row is stale in IDLE/PREING.
+  //  CMP1 row_hit   = staged row == the open row, gated by open_row_valid (set only after ACTING,
+  //       once the row is really open; open_row is stale in IDLE/ACTING/PREING).
   //  CMP2 same_last = staged row == last_miss_row. Admit-side grouping: a miss to the same row as
   //       the last miss keeps the toggle, a miss to a new row flips it.
   // row-hit run counter (reset on PRE); gates cas intake at the cap below.
@@ -131,17 +131,18 @@ module rmc_bank #(
   wire weight_cap = (cas_weight == CW'(MAX_WEIGHT));
 
   logic row_hit, row_miss, same_last, new_row, push_tgl, stg_consume, to_miss;
-  assign row_hit   = stg_valid & (state == OPEN | state == ACTING) & (stg_row == open_row);
+  assign row_hit   = stg_valid & open_row_valid & (stg_row == open_row);
   assign row_miss  = stg_valid & ~row_hit;
   assign same_last = (stg_row == last_miss_row);
 
   // fairness cap: once the open row has taken MAX_WEIGHT hits, stop admitting new hits into cas_fifo
-  // and overflow them down the miss path (cap_hit). Lossless - the overflow forms its own row-group
-  // (a waiting miss has set last_miss_row to a different row, so new_row flips the first overflow)
-  // and re-opens the same row later, letting cas drain so the page can hand over.
+  // and overflow them down the miss path (cap_hit). Lossless - the overflow always forms a row-group
+  // AFTER the open one: if it would keep the open group's toggle (same_last and toggle == cur_toggle)
+  // it flips, otherwise it would rejoin the open group, drain as cas_src_miss past the cap and hold
+  // the page (and a pending refresh) forever. It re-opens the same row later.
   wire cap_hit = row_hit & weight_cap;
   assign to_miss  = row_miss | cap_hit;              // what actually enters row_miss_fifo
-  assign new_row  = to_miss & ~same_last;
+  assign new_row  = to_miss & (~same_last | (cap_hit & (toggle == cur_toggle)));
   assign push_tgl = new_row ? ~toggle : toggle;
 
   // route the staged packet: hit (under the cap) -> cas_fifo, miss or overflow hit -> row_miss_fifo.
@@ -161,11 +162,12 @@ module rmc_bank #(
 
   // command readiness to the arb
   logic need_switch;
-  // current group drained AND all open-row hits completed (cas_empty), and another row-group or a
-  // refresh is waiting -> close the page. The page never closes with a hit still queued.
+  // current group drained AND all open-row hits completed (cas_empty, and no hit entering cas_fifo
+  // this cycle), and another row-group or a refresh is waiting -> close the page. The page never
+  // closes with a hit still queued.
   assign need_switch = (state == OPEN) & ~miss_grp_valid &
-                       (~rm_empty | maint_bank_pending) & cas_empty;
-  assign bank_arb_act_rdy = (state == IDLE) & ~rm_empty & sb_bank_can_act;
+                       (~rm_empty | maint_bank_pending) & cas_empty & ~cas_wr;
+  assign bank_arb_act_rdy = (state == IDLE) & ~rm_empty & sb_bank_can_act & ~maint_bank_pending;
   assign bank_arb_cas_rdy = (state == OPEN) & sb_bank_can_cas & (cas_src_miss | cas_src_hit); //
   assign bank_arb_pre_rdy = need_switch & sb_bank_can_pre;
 
@@ -240,21 +242,30 @@ module rmc_bank #(
   // FSM transitions
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      state      <= IDLE;
-      open_row   <= '0; // ROW valid signal is missing
-      cur_toggle <= 1'b0;
+      state          <= IDLE;
+      open_row       <= '0;
+      open_row_valid <= 1'b0;
+      cur_toggle     <= 1'b0;
     end else begin
       unique case (state)
         IDLE: begin
           if (maint_bank_pending & arb_bank_grant_maint) state <= MAINTING;
-          else if (arb_bank_grant_act) begin
+          else if (arb_bank_grant_act & ~maint_bank_pending) begin
+            // never start a new row with a refresh pending - drain to MAINTING instead. act_rdy
+            // already drops combinationally when maint rises; this makes that explicit in the FSM.
             state      <= ACTING;
             open_row   <= rm_row;       // open the head group's row
             cur_toggle <= rm_tgl;       // lock the group being served
           end
         end
-        ACTING:  if (sb_bank_can_cas)  state <= OPEN;    // tRCD elapsed
-        OPEN:    if (arb_bank_grant_pre) state <= PREING; // row miss / switch
+        ACTING:  if (sb_bank_can_cas) begin               // tRCD elapsed
+                   state          <= OPEN;
+                   open_row_valid <= 1'b1;
+                 end
+        OPEN:    if (arb_bank_grant_pre) begin            // row miss / switch
+                   state          <= PREING;
+                   open_row_valid <= 1'b0;
+                 end
         PREING:  if (sb_bank_can_act)  state <= IDLE;    // tRP elapsed
         MAINTING: if (maint_bank_done) state <= IDLE;  // tRFC / RFM recovery elapsed
         default:               state <= IDLE;
